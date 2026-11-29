@@ -34,6 +34,31 @@ pub struct JobDeps<'a> {
     pub run_inference: &'a RunInferenceFn<'a>,
     /// Models that already ran out of GPU memory; those jobs start on CPU.
     pub gpu_oom: &'a crate::inference::GpuOomMemo,
+    /// Whether the GPU provider works here; jobs for one that doesn't start on CPU.
+    pub eps: &'a dyn EpAvailability,
+}
+
+/// [`JobSink::on_fallback`] reasons.
+pub const FALLBACK_OOM: &str = "oom";
+pub const FALLBACK_UNAVAILABLE: &str = "unavailable";
+
+/// Seam over [`crate::ep_probe`] so tests don't share the process-wide cache.
+pub trait EpAvailability {
+    fn status(&self, ep: &str) -> Result<(), crate::ep_probe::UnavailableEp>;
+    fn mark_unavailable(&self, ep: &str, detail: &str);
+}
+
+/// The real, process-wide probe cache.
+pub struct ProbedEps;
+
+impl EpAvailability for ProbedEps {
+    fn status(&self, ep: &str) -> Result<(), crate::ep_probe::UnavailableEp> {
+        crate::ep_probe::status(ep)
+    }
+
+    fn mark_unavailable(&self, ep: &str, detail: &str) {
+        crate::ep_probe::mark_unavailable(ep, detail);
+    }
 }
 
 fn ep_is_cpu(ep: &str) -> bool {
@@ -112,51 +137,72 @@ fn run_inner(
     state.check_cancel()?;
     let timer_infer = StageTimer::start("inferring");
     let ep = (deps.execution_provider)()?;
-    let skip_gpu = !ep_is_cpu(&ep) && deps.gpu_oom.contains(&job.model_id, &ep);
+    // Known before trying: this model ran out of GPU memory recently, or the
+    // GPU provider doesn't work on this machine.
+    let skip_reason = if ep_is_cpu(&ep) {
+        None
+    } else if deps.gpu_oom.contains(&job.model_id, &ep) {
+        log::info!(
+            "'{}' ran out of memory on '{ep}' earlier; running on {}",
+            job.model_id,
+            crate::inference::EP_CPU
+        );
+        Some(FALLBACK_OOM)
+    } else if let Err(u) = deps.eps.status(&ep) {
+        log::info!(
+            "'{ep}' is unavailable ({}); running on {}",
+            u.kind,
+            crate::inference::EP_CPU
+        );
+        Some(FALLBACK_UNAVAILABLE)
+    } else {
+        None
+    };
     // Scope so the preprocess tensor (e.g. ~12 MiB at 1024², ~3 MiB at 512²) is
     // dropped before postprocess on success. Multi-GB pressure is the ORT
     // session, released inside with_session when the infer closure returns.
-    let output = {
+    let output = 'infer: {
         let tensor = tensor;
-        let gpu_result = (!skip_gpu).then(|| (deps.run_inference)(&job.model_id, &ep, &tensor));
-        match gpu_result {
-            Some(Ok(output)) => {
-                stages.push(timer_infer.finish());
-                output
-            }
-            Some(Err(e)) if !(crate::inference::is_likely_oom(&e) && !ep_is_cpu(&ep)) => {
-                return Err(e);
-            }
-            // GPU ran out of memory now, or did on an earlier job for this model.
-            gpu_result => {
-                if gpu_result.is_some() {
+        let reason = match skip_reason {
+            Some(reason) => reason,
+            None => match (deps.run_inference)(&job.model_id, &ep, &tensor) {
+                Ok(output) => {
+                    stages.push(timer_infer.finish());
+                    break 'infer output;
+                }
+                Err(e) if ep_is_cpu(&ep) => return Err(e),
+                Err(e) if crate::inference::is_likely_oom(&e) => {
                     stages.push(timer_infer.finish());
                     deps.gpu_oom.mark(&job.model_id, &ep);
                     log::warn!(
                         "inference OOM on execution provider '{ep}'; retrying on {}",
                         crate::inference::EP_CPU
                     );
-                } else {
-                    log::info!(
-                        "'{}' ran out of memory on '{ep}' earlier; running on {}",
-                        job.model_id,
+                    FALLBACK_OOM
+                }
+                Err(AppError::EpUnavailable(detail)) => {
+                    stages.push(timer_infer.finish());
+                    deps.eps.mark_unavailable(&ep, &detail);
+                    log::warn!(
+                        "execution provider '{ep}' failed to start; retrying on {}: {detail}",
                         crate::inference::EP_CPU
                     );
+                    FALLBACK_UNAVAILABLE
                 }
-                state.check_cancel()?;
-                deps.sink
-                    .on_fallback("oom", &ep, crate::inference::EP_CPU)?;
-                // Sink may cancel during on_fallback; re-check before progress/CPU work.
-                state.check_cancel()?;
-                deps.sink.on_progress("inferring-cpu", 50.0)?;
-                state.check_cancel()?;
-                let timer_cpu = StageTimer::start("inferring-cpu");
-                let output =
-                    (deps.run_inference)(&job.model_id, crate::inference::EP_CPU, &tensor)?;
-                stages.push(timer_cpu.finish());
-                output
-            }
-        }
+                Err(e) => return Err(e),
+            },
+        };
+        state.check_cancel()?;
+        deps.sink
+            .on_fallback(reason, &ep, crate::inference::EP_CPU)?;
+        // Sink may cancel during on_fallback; re-check before progress/CPU work.
+        state.check_cancel()?;
+        deps.sink.on_progress("inferring-cpu", 50.0)?;
+        state.check_cancel()?;
+        let timer_cpu = StageTimer::start("inferring-cpu");
+        let output = (deps.run_inference)(&job.model_id, crate::inference::EP_CPU, &tensor)?;
+        stages.push(timer_cpu.finish());
+        output
     };
 
     deps.sink.on_progress("postprocessing", 80.0)?;
@@ -294,6 +340,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -356,6 +403,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -421,6 +469,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -450,6 +499,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -487,6 +537,7 @@ mod tests {
             model_is_ready: &ready_false,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -527,6 +578,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         run(&job, &state, &deps).expect("happy path should succeed");
@@ -588,6 +640,162 @@ mod tests {
         Ok("directml".to_string())
     }
 
+    /// Every provider passes its probe.
+    struct AllUsable;
+
+    impl EpAvailability for AllUsable {
+        fn status(&self, _ep: &str) -> Result<(), crate::ep_probe::UnavailableEp> {
+            Ok(())
+        }
+
+        fn mark_unavailable(&self, ep: &str, _detail: &str) {
+            panic!("unexpected mark_unavailable({ep})");
+        }
+    }
+
+    /// A probe cache with one entry per EP, recording what jobs mark.
+    struct FakeEps {
+        unavailable: Mutex<Vec<(String, String)>>,
+    }
+
+    impl FakeEps {
+        fn new(unavailable: &[&str]) -> Self {
+            Self {
+                unavailable: Mutex::new(
+                    unavailable
+                        .iter()
+                        .map(|ep| (ep.to_string(), "probe failed".to_string()))
+                        .collect(),
+                ),
+            }
+        }
+    }
+
+    impl EpAvailability for FakeEps {
+        fn status(&self, ep: &str) -> Result<(), crate::ep_probe::UnavailableEp> {
+            match self
+                .unavailable
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(e, _)| e == ep)
+            {
+                Some((_, detail)) => Err(crate::ep_probe::UnavailableEp {
+                    ep: ep.to_string(),
+                    kind: crate::ep_probe::classify(detail).to_string(),
+                    detail: detail.clone(),
+                }),
+                None => Ok(()),
+            }
+        }
+
+        fn mark_unavailable(&self, ep: &str, detail: &str) {
+            self.unavailable
+                .lock()
+                .unwrap()
+                .push((ep.to_string(), detail.to_string()));
+        }
+    }
+
+    fn run_u2netp_on_cpu_only<'a>(
+        gpu_calls: &'a Mutex<usize>,
+        gpu_error: &'a dyn Fn() -> AppError,
+    ) -> impl Fn(&str, &str, &Array4<f32>) -> Result<ArrayD<f32>, AppError> + 'a {
+        move |model_id, ep, tensor| {
+            if !ep_is_cpu(ep) {
+                *gpu_calls.lock().unwrap() += 1;
+                return Err(gpu_error());
+            }
+            let _lock = crate::inference::lock_session_cache_for_test();
+            let model = crate::models::find_model(model_id)?;
+            crate::inference::with_session(
+                model_id,
+                ep,
+                || load_u2netp(model),
+                |session| crate::inference::run(session, tensor),
+            )
+        }
+    }
+
+    #[test]
+    fn unavailable_ep_starts_on_cpu_and_says_so() {
+        let state = ProcessingState::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (job, output) = make_u2netp_job(&dir);
+        let recorder = Recorder::new();
+        let gpu_calls = Mutex::new(0usize);
+        let gpu_error = || AppError::EpUnavailable("must not be called".into());
+        let run_inference = run_u2netp_on_cpu_only(&gpu_calls, &gpu_error);
+        let eps = FakeEps::new(&["directml"]);
+        let deps = JobDeps {
+            sink: &recorder,
+            execution_provider: &ep_directml,
+            model_is_ready: &ready_true,
+            run_inference: &run_inference,
+            gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &eps,
+        };
+
+        run(&job, &state, &deps).expect("job runs on CPU");
+
+        assert_eq!(
+            *gpu_calls.lock().unwrap(),
+            0,
+            "known-bad GPU EP is not tried"
+        );
+        assert_eq!(
+            recorder.fallbacks.lock().unwrap().as_slice(),
+            &[(
+                "unavailable".to_string(),
+                "directml".to_string(),
+                "cpu".to_string()
+            )]
+        );
+        let timings = recorder.timings.lock().unwrap().clone().unwrap();
+        let stages: Vec<_> = timings.stages.iter().map(|t| t.stage.as_str()).collect();
+        assert_eq!(stages.iter().filter(|s| **s == "inferring").count(), 0);
+        assert!(stages.contains(&"inferring-cpu"));
+        assert!(output.exists());
+    }
+
+    #[test]
+    fn ep_that_fails_to_start_falls_back_and_is_remembered() {
+        let state = ProcessingState::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (job, output) = make_u2netp_job(&dir);
+        let recorder = Recorder::new();
+        let gpu_calls = Mutex::new(0usize);
+        let gpu_error =
+            || AppError::EpUnavailable("libcublasLt.so.13: cannot open shared object file".into());
+        let run_inference = run_u2netp_on_cpu_only(&gpu_calls, &gpu_error);
+        let eps = FakeEps::new(&[]);
+        let deps = JobDeps {
+            sink: &recorder,
+            execution_provider: &ep_directml,
+            model_is_ready: &ready_true,
+            run_inference: &run_inference,
+            gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &eps,
+        };
+
+        run(&job, &state, &deps).expect("first job falls back to CPU");
+        std::fs::remove_file(&output).unwrap();
+        run(&job, &state, &deps).expect("second job runs on CPU");
+
+        assert_eq!(*gpu_calls.lock().unwrap(), 1, "GPU must not be retried");
+        assert_eq!(
+            eps.status("directml").unwrap_err().kind,
+            "cuda_missing",
+            "the load error is recorded for Settings"
+        );
+        let fallbacks = recorder.fallbacks.lock().unwrap();
+        assert_eq!(fallbacks.len(), 2);
+        assert!(fallbacks
+            .iter()
+            .all(|(reason, _, _)| reason == "unavailable"));
+        assert!(output.exists());
+    }
+
     fn make_u2netp_job(dir: &tempfile::TempDir) -> (ProcessingJob, std::path::PathBuf) {
         let input = dir.path().join("in.png");
         let output = dir.path().join("out.png");
@@ -629,6 +837,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         run(&job, &state, &deps).expect("CPU retry should succeed");
@@ -682,6 +891,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &memo,
+            eps: &AllUsable,
         };
 
         run(&job, &state, &deps).expect("first job falls back to CPU");
@@ -715,6 +925,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &memo,
+            eps: &AllUsable,
         };
 
         run(&job, &state, &deps).unwrap_err();
@@ -738,6 +949,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -770,6 +982,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -807,6 +1020,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -874,6 +1088,7 @@ mod tests {
             model_is_ready: &ready_true,
             run_inference: &run_inference,
             gpu_oom: &crate::inference::GpuOomMemo::new(),
+            eps: &AllUsable,
         };
 
         let err = run(&job, &state, &deps).unwrap_err();

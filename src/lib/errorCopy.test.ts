@@ -3,6 +3,7 @@ import i18n from "../i18n";
 import {
   formatError,
   formatFallbackNotice,
+  formatUnavailableEp,
   sanitizeTechnicalMessage,
 } from "./errorCopy";
 
@@ -53,5 +54,34 @@ describe("formatFallbackNotice", () => {
     expect(copy.title).toMatch(/CPU/i);
     expect(copy.body).toMatch(/Settings/i);
     expect(copy.body).toMatch(/DirectML/i);
+  });
+
+  it("explains out-of-memory fallbacks", () => {
+    expect(formatFallbackNotice("cuda", "cpu", "oom").body).toMatch(
+      /out of memory/i,
+    );
+  });
+
+  it("says the GPU provider isn't working when it is unavailable", () => {
+    const copy = formatFallbackNotice("cuda", "cpu", "unavailable");
+    expect(copy.title).toMatch(/CPU/i);
+    expect(copy.body).toMatch(/CUDA isn't working/);
+    expect(copy.body).not.toMatch(/out of memory/i);
+  });
+});
+
+describe("formatUnavailableEp", () => {
+  it("turns the failure kind into advice", () => {
+    expect(formatUnavailableEp("cuda", "cuda_missing")).toBe(
+      "CUDA isn't working: CUDA 13 libraries not found. Install the CUDA 13 runtime, then re-run the benchmark.",
+    );
+    expect(formatUnavailableEp("cuda", "cudnn_missing")).toMatch(/cuDNN 9/);
+    expect(formatUnavailableEp("cuda", "driver_too_old")).toMatch(/R580/);
+  });
+
+  it("falls back to generic advice for unknown kinds", () => {
+    expect(formatUnavailableEp("directml", "something_new")).toBe(
+      "DirectML isn't working: it failed to start. Hover for details.",
+    );
   });
 });

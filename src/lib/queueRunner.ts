@@ -8,7 +8,7 @@ import {
   prodCancelDeps,
   prodStartProcessDeps,
 } from "./currentImage";
-import { formatFallbackNotice } from "./errorCopy";
+import { type FallbackInfo, formatFallbackNotice } from "./errorCopy";
 import { showFinishNotice } from "./finishNotice";
 import { isProcessableMode } from "./models";
 import { ERROR_CODES, parseAppError } from "./parseAppError";
@@ -239,7 +239,7 @@ export async function startQueueProcess(
   let succeeded = 0;
   let failed = 0;
   let wasCancelled = false;
-  let lastFallback: { from_ep: string; to_ep: string } | null = null;
+  let lastFallback: FallbackInfo | null = null;
 
   // Pre-mark skip_existing targets so they never remain pending.
   if (runOverwritePolicy === "skip_existing") {
@@ -399,8 +399,13 @@ export async function startQueueProcess(
             lastFallback = {
               from_ep: payload.from_ep,
               to_ep: payload.to_ep,
+              reason: payload.reason,
             };
-            const copy = formatFallbackNotice(payload.from_ep, payload.to_ep);
+            const copy = formatFallbackNotice(
+              payload.from_ep,
+              payload.to_ep,
+              payload.reason,
+            );
             uiStore.getState().showNotice({
               severity: "warning",
               title: copy.title,

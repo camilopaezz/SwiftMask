@@ -20,6 +20,10 @@ Version numbers must stay in sync across `package.json`, `src-tauri/Cargo.toml`,
 - Linux packages no longer install the internal `gen_model_registry` tool in `/usr/bin`
 - Max Quality's registered download size is now correct (~1.0 GB, was 173 MB), so its download progress is accurate when the server does not report a file size
 - When a model runs out of GPU memory, that mode runs straight on CPU for the next 10 minutes instead of retrying the GPU on every image. On a 4 GB GPU this saves roughly 18 s per Max Quality image in a batch. Changing the execution provider or rerunning the benchmark tries the GPU again sooner.
+- The app now checks that CUDA (Linux) or DirectML (Windows) actually works instead of assuming it from the GPU model. It runs a tiny test model once, in a separate process. Before, a missing CUDA library or an old driver made jobs silently run on CPU while the app still showed CUDA.
+  - Settings lists only providers that passed and says what to fix for the others, such as "CUDA 13 libraries not found" or "cuDNN 9 is missing".
+  - If the saved provider doesn't work, the title bar shows CPU and jobs run on CPU with a notice that says why.
+  - The benchmark only times providers that passed, and re-checks them, so installing CUDA and re-running it picks up the change without a restart.
 
 ## [1.3.0] - 2026-09-28
 

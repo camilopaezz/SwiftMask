@@ -76,6 +76,12 @@ function App() {
   const queueSelectedId = useQueueStore((state) => state.selectedId);
   const queuePinnedId = useQueueStore((state) => state.pinnedId);
   const ep = useSettingsStore((state) => state.ep);
+  const unavailableEp = useSettingsStore(
+    (state) =>
+      state.gpuInfo?.unavailable_eps?.find(
+        (u) => u.ep === state.ep?.toLowerCase(),
+      ) ?? null,
+  );
   const mode = useSettingsStore((state) => state.mode);
   const outputDir = useSettingsStore((state) => state.outputDir);
   const theme = useSettingsStore((state) => state.theme);
@@ -123,13 +129,28 @@ function App() {
           ep: config.execution_provider,
           outputDir: config.output_dir,
         });
+        if (
+          config.execution_provider &&
+          config.execution_provider.toLowerCase() !== "cpu"
+        ) {
+          // Check the saved GPU provider in the background (about a second,
+          // in a child process) so the title bar can say if jobs will run on
+          // CPU instead. Failures only matter for that hint.
+          void invokeDetectGpu()
+            .then((gpuInfo) => {
+              if (!cancelled) settingsStore.setState({ gpuInfo });
+            })
+            .catch((err: unknown) => {
+              console.error("startup detect_gpu failed", err);
+            });
+        }
         if (!config.execution_provider) {
           setFirstRun(true);
-          const gpuInfo = await invokeDetectGpu();
+          // The benchmark checks each GPU provider and returns the result, so
+          // a separate detect_gpu call would only check them twice.
+          const result = await invokeRunBenchmark();
           if (cancelled) return;
-          settingsStore.setState({ gpuInfo });
-          await invokeRunBenchmark();
-          if (cancelled) return;
+          settingsStore.setState({ gpuInfo: result.gpu });
           const updated = await invokeGetConfig();
           if (cancelled) return;
           settingsStore.setState({ ep: updated.execution_provider });
@@ -481,6 +502,7 @@ function App() {
     <div className={`app-shell${notice ? " has-notice" : ""}`}>
       <TitleBar
         ep={ep}
+        unavailable={unavailableEp}
         settingsButtonRef={settingsButtonRef}
         onOpenSettings={() => setSettingsVisible(true)}
       />
