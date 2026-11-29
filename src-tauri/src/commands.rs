@@ -189,6 +189,7 @@ pub async fn remove_image_background(
                 model_is_ready: &model_is_ready,
                 run_inference: &run_inference,
                 gpu_oom: &crate::inference::GPU_OOM_MEMO,
+                eps: &crate::job::ProbedEps,
             };
             crate::job::run(&args, &processing_state, &deps)
         }));

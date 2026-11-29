@@ -94,7 +94,8 @@
     },
     "fallback": {
       "title": "Terminado en CPU",
-      "body": "La GPU se quedó sin memoria ({{from}} → {{to}}). Cuando un modo se queda sin memoria de GPU, usa la CPU hasta 10 minutos; los demás modos siguen usando la GPU. Vuelve a ejecutar el benchmark en Ajustes para reintentar la GPU antes."
+      "body": "La GPU se quedó sin memoria ({{from}} → {{to}}). Cuando un modo se queda sin memoria de GPU, usa la CPU hasta 10 minutos; los demás modos siguen usando la GPU. Vuelve a ejecutar el benchmark en Ajustes para reintentar la GPU antes.",
+      "unavailableBody": "{{from}} no funciona en este equipo, así que se procesó con {{to}}. Ajustes indica qué falta; cuando lo arregles, vuelve a ejecutar el benchmark allí."
     },
     "firstRunGpu": {
       "title": "No se pudo completar la configuración de GPU",
@@ -195,6 +196,15 @@
     "themeDark": "Oscuro",
     "executionProvider": "Proveedor de ejecución",
     "detectingProviders": "Detectando proveedores…",
+    "epUnavailable": {
+      "line": "{{ep}} no funciona: {{hint}}",
+      "cuda_missing": "no se encontraron las bibliotecas de CUDA 13. Instala el runtime de CUDA 13 y vuelve a ejecutar el benchmark.",
+      "cudnn_missing": "falta cuDNN 9 o está incompleto. Instala cuDNN 9 y vuelve a ejecutar el benchmark.",
+      "driver_missing": "el controlador de NVIDIA no está instalado (el controlador libre nouveau no puede ejecutar CUDA). Instala el controlador de NVIDIA R580 o posterior y vuelve a ejecutar el benchmark.",
+      "driver_too_old": "el controlador de NVIDIA es demasiado antiguo. Actualízalo a R580 o posterior y vuelve a ejecutar el benchmark.",
+      "provider_missing": "a esta instalación le faltan los archivos de GPU de ONNX Runtime. Reinstala SwiftMask.",
+      "other": "no se pudo iniciar. Pasa el cursor para ver los detalles."
+    },
     "epLockedTitle": "El proveedor de ejecución está bloqueado mientras corre la cola",
     "benchmark": "Benchmark",
     "benchmarkRunning": "Ejecutando…",

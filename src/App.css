@@ -336,6 +336,11 @@ button:focus-visible {
   app-region: no-drag;
 }
 
+.ep-chip.ep-chip-fallback {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+
 .ep-chip {
   display: inline-flex;
   align-items: center;
@@ -1999,12 +2004,16 @@ body.is-slider-dragging * {
   border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
 }
 
-/* Status under chips — only used while detecting / benchmarking. */
+/* Status under chips: detecting / benchmarking, and GPU providers that failed their check. */
 .settings-provider-status {
   margin: 0;
   font-size: 0.78rem;
   color: var(--fg-muted);
   line-height: 1.3;
+}
+
+.settings-provider-unavailable {
+  color: var(--warn);
 }
 
 /* Output path row — path field matches global button metrics (padding 0.5em 0.9em). */

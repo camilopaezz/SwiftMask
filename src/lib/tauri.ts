@@ -54,10 +54,21 @@ const EVENT_ERROR = "inference:error";
 const EVENT_FALLBACK = "inference:fallback";
 const EVENT_MODEL_DOWNLOAD = "model:download";
 
+/** A GPU provider the hardware suggests but that failed its startup check. */
+export type UnavailableEp = {
+  ep: string;
+  /** `cuda_missing` | `cudnn_missing` | `driver_missing` | `driver_too_old` | `provider_missing` | `other` */
+  kind: string;
+  /** ONNX Runtime's error text. */
+  detail: string;
+};
+
 export type GpuInfo = {
   vendor: string;
   vram_bytes: number | null;
+  /** Providers that passed their check, GPU first, always ending with CPU. */
   available_eps: string[];
+  unavailable_eps: UnavailableEp[];
   optimization: string;
 };
 
@@ -69,6 +80,8 @@ export type EpLatency = {
 export type BenchmarkResult = {
   ep_latencies: EpLatency[];
   winner_ep: string;
+  /** Re-checked GPU info; the benchmark re-runs the provider checks. */
+  gpu: GpuInfo;
 };
 
 export type Config = {

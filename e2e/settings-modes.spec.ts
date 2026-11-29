@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   boot,
   bootAndLoadFixture,
+  DEFAULT_CONFIG,
   E2E_FIXTURE_PATH,
   injectDrop,
   installMock,
@@ -84,6 +85,42 @@ test.describe("SwiftMask", () => {
     await expect
       .poll(async () => Number(await slider.getAttribute("aria-valuenow")))
       .toBeGreaterThan(before);
+  });
+
+  test("Settings explains a GPU provider that failed its check", async ({
+    page,
+  }) => {
+    await installMock(page, {
+      config: {
+        ...DEFAULT_CONFIG,
+        config: { ...DEFAULT_CONFIG.config, execution_provider: "cuda" },
+        gpuInfo: {
+          ...DEFAULT_CONFIG.gpuInfo,
+          available_eps: ["cpu"],
+          unavailable_eps: [
+            {
+              ep: "cuda",
+              kind: "cuda_missing",
+              detail: "libcublasLt.so.13: cannot open shared object file",
+            },
+          ],
+        },
+      },
+    });
+    await boot(page);
+
+    // Saved provider is CUDA, but it failed its check: the title bar says CPU.
+    const chip = page.locator(".ep-chip");
+    await expect(chip).toHaveText("CPU");
+    await expect(chip).toHaveAttribute("title", /CUDA isn't working/);
+
+    await page.getByRole("button", { name: "Settings" }).click();
+
+    const line = page.getByText(/CUDA isn't working: CUDA 13 libraries/);
+    await expect(line).toBeVisible();
+    await expect(line).toHaveAttribute("title", /libcublasLt\.so\.13/);
+    await expect(page.getByRole("button", { name: "CUDA" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "CPU" })).toBeVisible();
   });
 
   test("Settings: theme, EP, output dir, benchmark", async ({ page }) => {

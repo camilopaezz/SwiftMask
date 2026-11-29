@@ -9,6 +9,7 @@ interface Window {
         vendor: string;
         vram_bytes: number | null;
         available_eps: string[];
+        unavailable_eps: { ep: string; kind: string; detail: string }[];
         optimization: string;
       };
       benchmarkResult: {

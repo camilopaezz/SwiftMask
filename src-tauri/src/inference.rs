@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use ndarray::Array4;
 use ort::environment::Environment;
 use ort::ep::ExecutionProviderDispatch;
-use ort::session::builder::GraphOptimizationLevel;
+use ort::session::builder::{GraphOptimizationLevel, SessionBuilder};
 use ort::session::Session;
 use ort::value::TensorRef;
 
@@ -100,8 +100,11 @@ pub fn ort_environment() -> Result<&'static Environment, AppError> {
         .map_err(|e| crate::error::inference_error(format!("ONNX Runtime init failed: {e}")))
 }
 
-static DETECTED_VRAM: LazyLock<Option<u64>> =
-    LazyLock::new(|| crate::gpu::detect_gpu().ok().and_then(|g| g.vram_bytes));
+static DETECTED_VRAM: LazyLock<Option<u64>> = LazyLock::new(|| {
+    crate::gpu::detect_hardware()
+        .ok()
+        .and_then(|g| g.vram_bytes)
+});
 
 fn optimization_level_for_vram(vram: Option<u64>) -> GraphOptimizationLevel {
     match crate::gpu::opt_level_for_vram(vram) {
@@ -116,34 +119,28 @@ fn is_directml(ep: &str) -> bool {
     ep.eq_ignore_ascii_case(EP_DIRECTML)
 }
 
-pub fn load_session_from_bytes(model_bytes: &[u8], ep: &str) -> Result<Session, AppError> {
-    let mut providers: Vec<ExecutionProviderDispatch> = Vec::new();
+/// The GPU execution provider for `ep` on this platform, or `None` for CPU (and
+/// for a GPU EP this build doesn't support, such as DirectML on Linux).
+fn gpu_provider(ep: &str) -> Option<ExecutionProviderDispatch> {
     match ep.to_lowercase().as_str() {
-        EP_DIRECTML => {
-            #[cfg(target_os = "windows")]
-            {
-                providers.push(ort::ep::DirectML::default().build());
-            }
-        }
-        EP_CUDA => {
-            #[cfg(target_os = "linux")]
-            {
-                providers.push(ort::ep::CUDA::default().build());
-            }
-        }
-        _ => {}
+        #[cfg(target_os = "windows")]
+        EP_DIRECTML => Some(ort::ep::DirectML::default().build()),
+        #[cfg(target_os = "linux")]
+        EP_CUDA => Some(ort::ep::CUDA::default().build()),
+        _ => None,
     }
-    providers.push(ort::ep::CPU::default().build());
+}
 
-    let opt_level = optimization_level_for_vram(*DETECTED_VRAM);
-    let dml = is_directml(ep);
-
+fn session_builder(
+    ep: &str,
+    opt_level: GraphOptimizationLevel,
+) -> Result<SessionBuilder, AppError> {
     let mut builder = Session::builder(ort_environment()?)
         .map_err(|e| crate::error::inference_error(e.to_string()))?
         .with_optimization_level(opt_level)
         .map_err(|e| crate::error::inference_error(e.to_string()))?;
 
-    if dml {
+    if is_directml(ep) {
         // Required by DirectML EP; also reduces lingering reserved buffers.
         builder = builder
             .with_memory_pattern(false)
@@ -151,12 +148,64 @@ pub fn load_session_from_bytes(model_bytes: &[u8], ep: &str) -> Result<Session, 
             .with_parallel_execution(false)
             .map_err(|e| crate::error::inference_error(e.to_string()))?;
     }
+    Ok(builder)
+}
 
-    builder
+/// Load a session for `ep`. A GPU EP that fails to register returns
+/// [`AppError::EpUnavailable`] instead of ORT's default of silently running the
+/// whole session on CPU, so the job can say it fell back.
+pub fn load_session_from_bytes(model_bytes: &[u8], ep: &str) -> Result<Session, AppError> {
+    let mut providers: Vec<ExecutionProviderDispatch> = Vec::new();
+    let gpu = gpu_provider(ep);
+    let wants_gpu = gpu.is_some();
+    if let Some(provider) = gpu {
+        providers.push(provider.error_on_failure());
+    }
+    providers.push(ort::ep::CPU::default().build());
+
+    let opt_level = optimization_level_for_vram(*DETECTED_VRAM);
+    session_builder(ep, opt_level)?
         .with_execution_providers(providers)
-        .map_err(|e| crate::error::inference_error(e.to_string()))?
+        .map_err(|e| {
+            if wants_gpu {
+                AppError::EpUnavailable(e.to_string())
+            } else {
+                crate::error::inference_error(e.to_string())
+            }
+        })?
         .commit_from_memory(model_bytes)
         .map_err(|e| crate::error::inference_error(e.to_string()))
+}
+
+/// Check that `ep` really works here: register it with no CPU fallback, load
+/// the bundled u2netp and run one inference. Running matters because some CUDA
+/// libraries (cuDNN) are only loaded when the first kernel runs.
+///
+/// Returns ORT's error text on failure. CPU always passes.
+pub fn probe_ep(ep: &str) -> Result<(), String> {
+    if ep.eq_ignore_ascii_case(EP_CPU) {
+        return Ok(());
+    }
+    let provider =
+        gpu_provider(ep).ok_or_else(|| format!("{ep} is not supported on this platform"))?;
+    let mut builder = session_builder(ep, GraphOptimizationLevel::Level1)
+        .map_err(|e| crate::error::error_message(&e))?;
+    if ep.eq_ignore_ascii_case(EP_CUDA) {
+        // Fail instead of quietly placing nodes on CPU, so passing means the
+        // GPU ran the model. Verified for u2netp on CUDA; not on DirectML,
+        // where an unsupported node would wrongly fail the probe.
+        builder = builder
+            .with_disable_cpu_fallback()
+            .map_err(|e| e.to_string())?;
+    }
+    let mut session = builder
+        .with_execution_providers([provider.error_on_failure()])
+        .map_err(|e| e.to_string())?
+        .commit_from_memory(U2NETP_MODEL_BYTES)
+        .map_err(|e| e.to_string())?;
+    let input = Array4::<f32>::zeros([1, 3, 320, 320]);
+    run(&mut session, &input).map_err(|e| crate::error::error_message(&e))?;
+    Ok(())
 }
 
 /// Drop every cached ORT session and ask the OS to return free pages.
@@ -439,54 +488,42 @@ mod tests {
         assert_eq!(session.inputs().len(), 1);
     }
 
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn cuda_ep_falls_back_to_cpu_on_amd() {
-        let session = load_session_from_bytes(U2NETP_MODEL_BYTES, EP_CUDA).unwrap();
-        assert_eq!(session.inputs().len(), 1);
+    /// A GPU session load must agree with the probe: it loads where the probe
+    /// passes, and fails with `EpUnavailable` (not a silent CPU session) where
+    /// it doesn't, e.g. CI runners without CUDA.
+    fn assert_gpu_load_matches_probe(ep: &str) {
+        let probe = probe_ep(ep);
+        match (load_session_from_bytes(U2NETP_MODEL_BYTES, ep), probe) {
+            (Ok(session), Ok(())) => assert_eq!(session.inputs().len(), 1),
+            (Err(AppError::EpUnavailable(_)), Err(detail)) => {
+                eprintln!("{ep} unavailable here, as the probe said: {detail}");
+            }
+            (Err(e), Err(detail)) => {
+                // Registration passed but commit/run failed in the probe.
+                eprintln!("{ep} load failed ({e}); probe: {detail}");
+            }
+            (Ok(_), Err(detail)) => {
+                panic!("{ep} session loaded although the probe failed: {detail}")
+            }
+            (Err(e), Ok(())) => panic!("{ep} probe passed but session load failed: {e}"),
+        }
     }
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn cuda_ep_actually_runs_on_gpu_when_available() {
-        let gpu = crate::gpu::detect_gpu().unwrap();
-        if !gpu.available_eps.iter().any(|e| e == EP_CUDA) {
-            eprintln!("no CUDA EP available; skipping");
-            return;
-        }
-        let providers = vec![
-            ort::ep::CUDA::default().build().error_on_failure(),
-            ort::ep::CPU::default().build(),
-        ];
-        // rc.15+ surfaces missing CUDA runtime libs at EP registration, not only at
-        // commit, so treat either step failing as "GPU not usable here".
-        let session = (|| -> Result<Session, String> {
-            Session::builder(ort_environment().unwrap())
-                .map_err(|e| e.to_string())?
-                .with_optimization_level(GraphOptimizationLevel::Level1)
-                .map_err(|e| e.to_string())?
-                .with_execution_providers(providers)
-                .map_err(|e| e.to_string())?
-                .commit_from_memory(U2NETP_MODEL_BYTES)
-                .map_err(|e| e.to_string())
-        })();
-        let mut session = match session {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("CUDA EP failed to load (runtime libs mismatch?): {e}");
-                return;
-            }
-        };
-        let tensor = Array4::<f32>::zeros([1, 3, 320, 320]);
-        let output = run(&mut session, &tensor).unwrap();
-        assert_eq!(output.shape(), &[1, 1, 320, 320]);
+    fn cuda_load_matches_probe() {
+        assert_gpu_load_matches_probe(EP_CUDA);
     }
 
     #[test]
     #[cfg(target_os = "windows")]
-    fn directml_ep_loads() {
-        let session = load_session_from_bytes(U2NETP_MODEL_BYTES, EP_DIRECTML).unwrap();
-        assert_eq!(session.inputs().len(), 1);
+    fn directml_load_matches_probe() {
+        assert_gpu_load_matches_probe(EP_DIRECTML);
+    }
+
+    #[test]
+    fn cpu_probe_always_passes() {
+        assert_eq!(probe_ep(EP_CPU), Ok(()));
     }
 
     #[test]

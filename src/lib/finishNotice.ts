@@ -1,7 +1,7 @@
 import i18n from "../i18n";
 import { uiStore } from "../stores/uiStore";
 import { maybeDesktopNotifyQueueFinished } from "./desktopNotify";
-import { formatFallbackNotice } from "./errorCopy";
+import { type FallbackInfo, formatFallbackNotice } from "./errorCopy";
 
 /**
  * Terminal finish banner for queue batch and single-image Process.
@@ -10,13 +10,17 @@ import { formatFallbackNotice } from "./errorCopy";
 export function showFinishNotice(
   succeeded: number,
   failed: number,
-  fallback: { from_ep: string; to_ep: string } | null,
+  fallback: FallbackInfo | null,
 ): void {
   // Prefer the GPU→CPU warning over a generic finish banner when any job fell back.
   let title: string;
   let body: string | undefined;
   if (fallback) {
-    const copy = formatFallbackNotice(fallback.from_ep, fallback.to_ep);
+    const copy = formatFallbackNotice(
+      fallback.from_ep,
+      fallback.to_ep,
+      fallback.reason,
+    );
     title = copy.title;
     body = `${copy.body} ${i18n.t("finish.fallbackSuffix", { succeeded, failed })}`;
     uiStore.getState().showNotice({

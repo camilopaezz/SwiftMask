@@ -9,6 +9,7 @@ export type MockConfig = {
     vendor: string;
     vram_bytes: number | null;
     available_eps: string[];
+    unavailable_eps: { ep: string; kind: string; detail: string }[];
     optimization: string;
   };
   benchmarkResult: {
@@ -64,6 +65,7 @@ function createDefaultConfig(): MockConfig {
       vendor: "NVIDIA",
       vram_bytes: 4_000_000_000,
       available_eps: ["cuda", "cpu"],
+      unavailable_eps: [],
       optimization: "Level1 (<4 GiB)",
     },
     benchmarkResult: {

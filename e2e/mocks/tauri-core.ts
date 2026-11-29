@@ -47,7 +47,11 @@ export function invoke<T>(
     case "detect_gpu":
       return Promise.resolve(state.config.gpuInfo as T);
     case "run_benchmark":
-      return Promise.resolve(state.config.benchmarkResult as T);
+      // The real command re-checks GPU providers and returns them as `gpu`.
+      return Promise.resolve({
+        ...state.config.benchmarkResult,
+        gpu: state.config.gpuInfo,
+      } as T);
     case "set_ep": {
       const ep = args?.ep;
       if (typeof ep === "string") {
