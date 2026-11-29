@@ -77,6 +77,9 @@ describe("formatUnavailableEp", () => {
     );
     expect(formatUnavailableEp("cuda", "cudnn_missing")).toMatch(/cuDNN 9/);
     expect(formatUnavailableEp("cuda", "driver_too_old")).toMatch(/R580/);
+    expect(formatUnavailableEp("cuda", "driver_missing")).toMatch(
+      /driver isn't installed/,
+    );
   });
 
   it("falls back to generic advice for unknown kinds", () => {

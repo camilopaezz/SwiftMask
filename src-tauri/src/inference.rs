@@ -188,8 +188,17 @@ pub fn probe_ep(ep: &str) -> Result<(), String> {
     }
     let provider =
         gpu_provider(ep).ok_or_else(|| format!("{ep} is not supported on this platform"))?;
-    let mut session = session_builder(ep, GraphOptimizationLevel::Level1)
-        .map_err(|e| crate::error::error_message(&e))?
+    let mut builder = session_builder(ep, GraphOptimizationLevel::Level1)
+        .map_err(|e| crate::error::error_message(&e))?;
+    if ep.eq_ignore_ascii_case(EP_CUDA) {
+        // Fail instead of quietly placing nodes on CPU, so passing means the
+        // GPU ran the model. Verified for u2netp on CUDA; not on DirectML,
+        // where an unsupported node would wrongly fail the probe.
+        builder = builder
+            .with_disable_cpu_fallback()
+            .map_err(|e| e.to_string())?;
+    }
+    let mut session = builder
         .with_execution_providers([provider.error_on_failure()])
         .map_err(|e| e.to_string())?
         .commit_from_memory(U2NETP_MODEL_BYTES)
@@ -504,21 +513,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn cuda_load_matches_probe() {
         assert_gpu_load_matches_probe(EP_CUDA);
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
-    fn cuda_probe_runs_on_gpu_when_available() {
-        let hardware = crate::gpu::detect_hardware().unwrap();
-        if !hardware.available_eps.iter().any(|e| e == EP_CUDA) {
-            eprintln!("no NVIDIA GPU; skipping");
-            return;
-        }
-        // Can't assert success: CI and some dev machines have no CUDA install.
-        match probe_ep(EP_CUDA) {
-            Ok(()) => eprintln!("CUDA probe passed"),
-            Err(e) => eprintln!("CUDA probe failed: {e}"),
-        }
     }
 
     #[test]

@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnavailableEp {
     pub ep: String,
-    /// See [`classify`]: `cuda_missing`, `cudnn_missing`, `driver_too_old`,
-    /// `provider_missing` or `other`. The frontend turns it into advice.
+    /// See [`classify`]: `cuda_missing`, `cudnn_missing`, `driver_missing`,
+    /// `driver_too_old`, `provider_missing` or `other`. The frontend turns it into advice.
     pub kind: String,
     /// ORT's error text, for logs and the "details" line.
     pub detail: String,
@@ -211,6 +211,9 @@ pub fn classify(detail: &str) -> &'static str {
         .any(|lib| lower.contains(lib))
     {
         "cuda_missing"
+    } else if lower.contains("libcuda.so") || lower.contains("nvcuda.dll") {
+        // The NVIDIA driver's own library; absent with nouveau or no driver.
+        "driver_missing"
     } else if lower.contains("driver version is insufficient")
         || lower.contains("cudaerrorinsufficientdriver")
     {
@@ -258,6 +261,13 @@ mod tests {
                  cannot open shared object file: No such file or directory"
             ),
             "provider_missing"
+        );
+        assert_eq!(
+            classify(
+                "Failed to load library libonnxruntime_providers_cuda.so with error: \
+                 libcuda.so.1: cannot open shared object file: No such file or directory"
+            ),
+            "driver_missing"
         );
         assert_eq!(
             classify("CUDA failure 100: no CUDA-capable device"),

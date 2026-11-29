@@ -57,7 +57,7 @@ const EVENT_MODEL_DOWNLOAD = "model:download";
 /** A GPU provider the hardware suggests but that failed its startup check. */
 export type UnavailableEp = {
   ep: string;
-  /** `cuda_missing` | `cudnn_missing` | `driver_too_old` | `provider_missing` | `other` */
+  /** `cuda_missing` | `cudnn_missing` | `driver_missing` | `driver_too_old` | `provider_missing` | `other` */
   kind: string;
   /** ONNX Runtime's error text. */
   detail: string;

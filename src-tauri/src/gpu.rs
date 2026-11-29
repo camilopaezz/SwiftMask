@@ -394,7 +394,9 @@ fn detect_gpu_windows() -> Result<GpuInfo, AppError> {
 
 pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
     // Re-probe so installing CUDA (or a driver) and re-running the benchmark
-    // picks up the change without restarting.
+    // picks up the change without restarting. Free warm sessions first: they
+    // can hold GBs of VRAM, and the probe child would run out of memory.
+    crate::inference::invalidate_all_sessions();
     crate::ep_probe::forget_all();
     let gpu_info = detect_gpu()?;
     let available_eps = gpu_info.available_eps.clone();
@@ -575,7 +577,11 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn benchmark_runs_on_available_eps() {
-        let info = detect_gpu().unwrap();
+        // detect_gpu would re-run the test harness as a probe child, so check
+        // the hardware's EPs with the in-process probe instead.
+        let mut info = detect_hardware().unwrap();
+        info.available_eps
+            .retain(|ep| crate::inference::probe_ep(ep).is_ok());
         let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
             64,
             64,
