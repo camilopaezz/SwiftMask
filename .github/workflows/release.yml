@@ -162,6 +162,10 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # linuxdeploy must not look for or bundle the CUDA libraries that
+          # libonnxruntime_providers_cuda.so links: the build machine has no CUDA,
+          # and users' own CUDA 13 install provides them at run time.
+          LINUXDEPLOY_EXCLUDED_LIBRARIES: "libcublas.so*;libcublasLt.so*;libcurand.so*;libcudart.so*;libcuda.so*"
         run: bunx tauri build ${{ matrix.tauri_args }}
 
       - name: stage release assets (Linux)
