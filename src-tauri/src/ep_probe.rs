@@ -73,6 +73,13 @@ fn probe_in_child(ep: &str) -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Same argv[0] as the app: on Linux it decides where ORT looks for the
+    // provider libraries, so the probe must see what real jobs will see.
+    #[cfg(unix)]
+    if let Some(argv0) = std::env::args_os().next() {
+        use std::os::unix::process::CommandExt;
+        command.arg0(argv0);
+    }
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
