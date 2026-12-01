@@ -57,6 +57,9 @@ import "./App.css";
 
 type SettingsShellView = "settings" | "about";
 
+// Covers --duration-normal on the theme crossfade transitions, plus a frame.
+const THEME_CROSSFADE_MS = 260;
+
 function App() {
   const { t } = useTranslation();
   const [settingsVisible, setSettingsVisible] = useState(false);
@@ -88,7 +91,6 @@ function App() {
   const modalBlocksShortcuts = useUiStore(
     (state) => state.modalBlocksShortcuts,
   );
-  const notice = useUiStore((state) => state.notice);
   const { isDragging, paths } = useTauriFileDrop();
   const lastProcessedRef = useRef<string[] | null>(null);
   const themeSyncedRef = useRef(false);
@@ -265,13 +267,24 @@ function App() {
 
   // Keep the DOM + localStorage in sync with the theme store. `main.tsx`
   // applies and reads the initial value pre-paint; skip the first run here.
+  // A user switch crossfades colors (`is-theme-switching` in App.css).
   useEffect(() => {
-    applyTheme(theme);
     if (!themeSyncedRef.current) {
       themeSyncedRef.current = true;
+      applyTheme(theme);
       return;
     }
+    const root = document.documentElement;
+    root.classList.add("is-theme-switching");
+    applyTheme(theme);
     persistTheme(theme);
+    const timer = window.setTimeout(() => {
+      root.classList.remove("is-theme-switching");
+    }, THEME_CROSSFADE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      root.classList.remove("is-theme-switching");
+    };
   }, [theme]);
 
   // Silent signed-updater check after cold start (stable channel only).
@@ -499,7 +512,7 @@ function App() {
       Boolean(current.inputPath && current.outputPath);
 
   return (
-    <div className={`app-shell${notice ? " has-notice" : ""}`}>
+    <div className="app-shell">
       <TitleBar
         ep={ep}
         unavailable={unavailableEp}

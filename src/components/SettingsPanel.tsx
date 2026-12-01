@@ -331,7 +331,19 @@ export function SettingsPanel({
     <div className="settings-panel">
       <div className="settings-field">
         <div className="settings-field-label">{t("settings.theme")}</div>
-        <div className="settings-seg">
+        <div
+          className="settings-seg"
+          style={{
+            ["--seg-count" as string]: String(THEME_OPTIONS.length),
+            ["--seg-index" as string]: String(
+              Math.max(
+                0,
+                THEME_OPTIONS.findIndex((opt) => opt.value === theme),
+              ),
+            ),
+          }}
+        >
+          <span className="settings-seg-indicator" aria-hidden />
           {THEME_OPTIONS.map((opt) => (
             <button
               key={opt.value}

@@ -13,9 +13,17 @@ Version numbers must stay in sync across `package.json`, `src-tauri/Cargo.toml`,
 - Development builds optimize dependencies, so processing in `tauri dev` takes about a second instead of ~20 s
 - Updated dependencies: Tauri 2.12 and plugins, ONNX Runtime 1.31 (ort rc.15), Vite 8, Vitest 5, React 19.3, i18next 27
 - The Linux CUDA execution provider is now built for **CUDA 13** (plus cuDNN 9) instead of CUDA 12
+- Smoother motion across the app:
+  - When a result lands, the before/after handle sweeps across once to reveal the cut-out
+  - The quality-mode and theme selectors slide their highlight between options
+  - Notices, progress, download errors and "Show in folder" slide open and closed instead of popping in
+  - New images and queue rows fade in, queue status marks pop in, and the queue menu grows from its button
+  - Switching theme crossfades the surfaces; dialogs close a bit faster than they open
+  - Reduced-motion settings turn the movement off
 
 ### Fixed
 
+- Switching between images no longer shows the new image stretched to the previous image's shape for a moment
 - Linux packages (AppImage, `.deb`, `.rpm`) now include ONNX Runtime's CUDA provider libraries. Before, installed Linux builds could not load CUDA and always ran on CPU. GPU acceleration needs the NVIDIA driver R580+, CUDA 13 and cuDNN 9.
 - Linux packages no longer install the internal `gen_model_registry` tool in `/usr/bin`
 - Max Quality's registered download size is now correct (~1.0 GB, was 173 MB), so its download progress is accurate when the server does not report a file size

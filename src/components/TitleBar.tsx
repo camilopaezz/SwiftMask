@@ -76,6 +76,7 @@ export function TitleBar({
       <div className="titlebar-left" data-tauri-drag-region>
         {unavailable ? (
           <span
+            key="fallback"
             className="ep-chip ep-chip-fallback"
             title={formatUnavailableEp(unavailable.ep, unavailable.kind)}
             data-tauri-drag-region
@@ -84,6 +85,8 @@ export function TitleBar({
           </span>
         ) : (
           <span
+            // Keyed by label so a newly known provider fades in.
+            key={epLabel(ep)}
             className="ep-chip"
             title={ep ?? undefined}
             data-tauri-drag-region

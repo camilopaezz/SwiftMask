@@ -9,6 +9,7 @@ import xIcon from "../assets/icons/queue/x.svg?raw";
 import { formatRevealFailedNotice } from "../lib/errorCopy";
 import { clearQueue, removeQueueItem, selectQueueItem } from "../lib/queue";
 import { showAppErrorNotice } from "../lib/showAppErrorNotice";
+import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import {
   fileNameFromPath,
   type QueueItem,
@@ -67,6 +68,8 @@ export function QueueDrawer() {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  // Matches .queue-menu's exit transition (--duration-fast).
+  const menuPresence = useAnimatedPresence(menuOpen, 150);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -120,8 +123,12 @@ export function QueueDrawer() {
       >
         <span aria-hidden>⋯</span>
       </button>
-      {menuOpen && (
-        <div className="queue-menu" role="menu">
+      {menuPresence.rendered && (
+        <div
+          className={`queue-menu${menuPresence.open ? " is-open" : ""}`}
+          role="menu"
+          inert={menuOpen ? undefined : true}
+        >
           <button
             type="button"
             role="menuitem"

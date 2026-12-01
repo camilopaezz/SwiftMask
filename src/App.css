@@ -30,9 +30,14 @@
   --checkerboard-bg: var(--floral-white);
   --checkerboard-tile: var(--dust-grey);
 
-  /* Motion */
+  /* Motion. Enter with ease-out at normal speed; exit faster with ease-in.
+     Animate opacity/translate, not scale, on large surfaces: WebKitGTK runs
+     with compositing off (WEBKIT_DISABLE_COMPOSITING_MODE), so scaling an
+     image or card is re-rasterised on the CPU every frame. */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   --duration-fast: 150ms;
   --duration-normal: 220ms;
   --duration-slow: 320ms;
@@ -154,13 +159,31 @@ button {
   padding: 0.5em 0.9em;
   background: var(--bg-elevated);
   transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease,
-    opacity 0.15s ease;
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
 }
 
 button:hover:not(:disabled) {
   border-color: var(--accent);
+}
+
+/* Press feedback. Wide bars and text-style buttons only change color. */
+button:active:not(
+  :disabled,
+  .queue-drawer-toggle,
+  .queue-row-main,
+  .link-button,
+  .settings-about-link,
+  .mode-detail-download,
+  .settings-path-reset,
+  .app-notice-dismiss
+) {
+  transform: scale(0.97);
+  transition-duration: 60ms;
 }
 
 button:disabled {
@@ -192,6 +215,7 @@ select {
   color: var(--fg);
   outline: none;
   width: 100%;
+  transition: border-color var(--duration-fast) var(--ease-out);
 }
 
 /* Closed control + dropdown list (WebKit/GTK often ignore color without this). */
@@ -269,12 +293,15 @@ button:focus-visible {
 
 /* ── Shell ─────────────────────────────────────────────── */
 
+/* The notice row is always in the grid; it is 0px tall while no notice is
+   rendered, and the notice animates its own height in and out (Collapse). */
 .app-shell {
   display: grid;
-  grid-template-rows: var(--titlebar-height) minmax(0, 1fr);
+  grid-template-rows: var(--titlebar-height) auto minmax(0, 1fr);
   grid-template-columns: minmax(220px, var(--rail-width)) minmax(0, 1fr);
   grid-template-areas:
     "rail titlebar"
+    "rail notice"
     "rail preview";
   width: 100%;
   height: 100%;
@@ -283,16 +310,6 @@ button:focus-visible {
   background: var(--bg);
   color: var(--fg);
   overflow: hidden;
-}
-
-/* Notice sits under the titlebar in the preview column only — rail brand stays free.
-   Rail spans all three rows (contiguous rectangle). Empty grid cells avoided. */
-.app-shell.has-notice {
-  grid-template-rows: var(--titlebar-height) auto minmax(0, 1fr);
-  grid-template-areas:
-    "rail titlebar"
-    "rail notice"
-    "rail preview";
 }
 
 /* Custom window chrome (decorations: false). */
@@ -356,6 +373,7 @@ button:focus-visible {
   user-select: none;
   pointer-events: none;
   flex-shrink: 0;
+  animation: fade-in var(--duration-normal) var(--ease-out);
 }
 
 button.btn-icon {
@@ -424,6 +442,14 @@ button.titlebar-close:hover:not(:disabled) {
 .app-rail--placeholder {
   -webkit-app-region: drag;
   app-region: drag;
+}
+
+/* Cold start: the real rail and preview fade in as the loading blocker goes.
+   No fill-mode: a lingering opacity animation makes a stacking context, which
+   would trap the rail's fixed modals (NC license, download) under the preview. */
+.app-rail:not(.app-rail--placeholder) > *,
+.app-preview > * {
+  animation: fade-in var(--duration-slow) var(--ease-out);
 }
 
 .app-rail-scroll {
@@ -608,8 +634,8 @@ button.titlebar-close:hover:not(:disabled) {
   border: 1px solid color-mix(in srgb, var(--fg-muted) 35%, var(--border));
   background: color-mix(in srgb, var(--fg) 10%, var(--bg-elevated));
   transition:
-    background-color 0.16s var(--ease-out),
-    border-color 0.16s var(--ease-out);
+    background-color var(--duration-normal) var(--ease-out),
+    border-color var(--duration-normal) var(--ease-out);
 }
 
 .watch-toggle-thumb {
@@ -622,8 +648,8 @@ button.titlebar-close:hover:not(:disabled) {
   background: var(--fg-muted);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
   transition:
-    transform 0.16s var(--ease-out),
-    background-color 0.16s var(--ease-out);
+    transform var(--duration-normal) var(--ease-spring),
+    background-color var(--duration-normal) var(--ease-out);
 }
 
 .watch-toggle.is-on .watch-toggle-track {
@@ -658,13 +684,42 @@ button.titlebar-close:hover:not(:disabled) {
 }
 
 .mode-seg {
+  --seg-pad: 5px;
+  --seg-gap: 5px;
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 5px;
-  padding: 5px;
+  grid-template-columns: repeat(var(--seg-count, 4), 1fr);
+  gap: var(--seg-gap);
+  padding: var(--seg-pad);
   border-radius: 10px;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--bg) 40%, var(--bg-elevated));
+}
+
+/*
+ * Shared sliding highlight for segmented controls. The parent sets
+ * --seg-count / --seg-index inline and --seg-pad / --seg-gap in CSS; the
+ * highlight is one cell wide and moves by whole cells (its own width + gap).
+ */
+.mode-seg-indicator,
+.settings-seg-indicator {
+  position: absolute;
+  top: var(--seg-pad);
+  bottom: var(--seg-pad);
+  left: var(--seg-pad);
+  width: calc(
+    (100% - 2 * var(--seg-pad) - (var(--seg-count) - 1) * var(--seg-gap)) /
+    var(--seg-count)
+  );
+  transform: translateX(calc(var(--seg-index) * (100% + var(--seg-gap))));
+  transition: transform var(--duration-normal) var(--ease-out);
+  pointer-events: none;
+}
+
+.mode-seg-indicator {
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elevated));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
 .mode-seg-btn {
@@ -682,6 +737,10 @@ button.titlebar-close:hover:not(:disabled) {
   line-height: 1.25;
   cursor: pointer;
   user-select: none;
+  transition:
+    color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    opacity var(--duration-fast) var(--ease-out);
 }
 
 .mode-seg-btn input {
@@ -699,10 +758,9 @@ button.titlebar-close:hover:not(:disabled) {
   background: color-mix(in srgb, var(--fg) 6%, transparent);
 }
 
+/* The highlight itself is .mode-seg-indicator. */
 .mode-seg-btn.is-active {
-  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elevated));
   color: var(--fg);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent);
 }
 
 .mode-seg-btn.is-undownloaded:not(.is-active) {
@@ -725,10 +783,17 @@ button.titlebar-close:hover:not(:disabled) {
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--bg-elevated);
+  min-width: 0;
+  transition: opacity var(--duration-normal) var(--ease-out);
+}
+
+/* Keyed per mode in ModeSelector, so a switch fades the new details in. */
+.mode-detail-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 0;
+  animation: fade-up var(--duration-normal) var(--ease-out);
 }
 
 .mode-detail.is-locked {
@@ -830,6 +895,9 @@ button.mode-detail-download:disabled {
   .mode-detail {
     margin-top: 8px;
     padding: 12px;
+  }
+
+  .mode-detail-body {
     gap: 6px;
   }
 
@@ -841,9 +909,10 @@ button.mode-detail-download:disabled {
 /* ── Image panel / process ─────────────────────────────── */
 
 .image-panel {
+  --collapse-gap: 10px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: var(--collapse-gap);
   min-width: 0;
   width: 100%;
 }
@@ -852,6 +921,7 @@ button.mode-detail-download:disabled {
   font-size: 0.82rem;
   color: var(--fg-muted);
   word-break: break-word;
+  transition: color var(--duration-fast) var(--ease-out);
 }
 
 .image-panel-status.is-error {
@@ -861,8 +931,13 @@ button.mode-detail-download:disabled {
 /* ── App notice (shared error/warning banner) ───────────── */
 /* Placed via app-shell.has-notice grid area "notice" (preview column only). */
 
-.app-notice {
+/* Collapse wrapper owns the grid slot; .app-notice is the visible bar. */
+.app-notice-collapse {
   grid-area: notice;
+  min-width: 0;
+}
+
+.app-notice {
   display: flex;
   align-items: flex-start;
   gap: 12px;
@@ -895,6 +970,7 @@ button.mode-detail-download:disabled {
 .app-notice-body {
   flex: 1;
   min-width: 0;
+  animation: fade-in var(--duration-normal) var(--ease-out);
 }
 
 .app-notice-title {
@@ -958,9 +1034,10 @@ button.mode-detail-download:disabled {
 }
 
 .image-panel-actions {
+  --collapse-gap: 8px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--collapse-gap);
   min-width: 0;
   width: 100%;
 }
@@ -1010,7 +1087,7 @@ button.mode-detail-download:disabled {
 .progress-bar-fill {
   height: 100%;
   background: var(--accent);
-  transition: width 0.2s ease;
+  transition: width var(--duration-slow) var(--ease-out);
   border-radius: 4px;
 }
 
@@ -1024,11 +1101,15 @@ button.mode-detail-download:disabled {
   justify-content: center;
   position: relative;
   min-height: 0;
+  outline: 2px dashed transparent;
+  outline-offset: -10px;
+  transition:
+    outline-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
 }
 
 .preview-canvas.is-dragging {
-  outline: 2px dashed var(--accent);
-  outline-offset: -10px;
+  outline-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 10%, var(--bg-preview));
 }
 
@@ -1040,15 +1121,19 @@ button.mode-detail-download:disabled {
   border-radius: 12px;
   max-width: 360px;
   width: calc(100% - 48px);
+  animation: fade-up var(--duration-slow) var(--ease-out);
   transition:
-    border-color 0.15s ease,
-    background-color 0.15s ease;
+    border-color var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    transform var(--duration-normal) var(--ease-spring);
 }
 
 .preview-canvas.is-dragging .preview-empty {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--fg);
+  transform: translateY(-3px);
 }
 
 .preview-empty-title {
@@ -1080,6 +1165,7 @@ button.mode-detail-download:disabled {
   /* Above compare-labels (z-index: 3) so the ⋯ menu is never under AFTER/BEFORE. */
   z-index: 4;
   position: relative;
+  animation: slide-up var(--duration-normal) var(--ease-out);
 }
 
 .queue-drawer-bar {
@@ -1197,6 +1283,9 @@ button.mode-detail-download:disabled {
   color: var(--fg-muted);
   background: color-mix(in srgb, var(--bg-elevated) 70%, transparent);
   flex-shrink: 0;
+  transition:
+    color var(--duration-normal) var(--ease-out),
+    border-color var(--duration-normal) var(--ease-out);
 }
 
 .queue-drawer-pill.is-live {
@@ -1211,6 +1300,10 @@ button.mode-detail-download:disabled {
 
 .queue-row.is-failed {
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.queue-status {
+  transition: color var(--duration-normal) var(--ease-out);
 }
 
 .queue-status.done {
@@ -1232,6 +1325,8 @@ button.mode-detail-download:disabled {
   width: 14px;
   height: 14px;
   line-height: 0;
+  /* Done/failed marks pop in when a row finishes. */
+  animation: pop-in var(--duration-slow) var(--ease-spring);
 }
 
 .queue-status-icon .queue-icon {
@@ -1246,7 +1341,9 @@ button.mode-detail-download:disabled {
   border-radius: 50%;
   background: currentColor;
   box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent);
-  animation: queue-status-pulse 1.2s var(--ease-in-out) infinite;
+  animation:
+    pop-in var(--duration-normal) var(--ease-spring),
+    queue-status-pulse 1.2s var(--ease-in-out) var(--duration-normal) infinite;
 }
 
 @keyframes queue-status-pulse {
@@ -1276,10 +1373,15 @@ button.mode-detail-download:disabled {
   overflow: hidden;
 }
 
+.queue-progress {
+  animation: fade-in var(--duration-normal) var(--ease-out);
+}
+
 .queue-progress > i {
   display: block;
   height: 100%;
   background: var(--accent);
+  transition: width var(--duration-slow) var(--ease-out);
 }
 
 .queue-row-retry,
@@ -1380,6 +1482,14 @@ button.mode-detail-download:disabled {
   gap: 2px;
   border-radius: 6px;
   border: 1px solid transparent;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+
+/* New rows (drop, paste, folder watch) slide in. */
+.queue-list > li {
+  animation: fade-down var(--duration-normal) var(--ease-out);
 }
 
 .queue-row.is-selected {
@@ -1463,6 +1573,23 @@ button.mode-detail-download:disabled {
   border: 1px solid var(--border);
   background: var(--bg-elevated);
   box-shadow: var(--shadow);
+  /* Grows from the ⋯ button. Closed values = exit; .is-open = enter. */
+  transform-origin: bottom right;
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+  pointer-events: none;
+  transition:
+    opacity var(--duration-fast) var(--ease-in),
+    transform var(--duration-fast) var(--ease-in);
+}
+
+.queue-menu.is-open {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    transform var(--duration-normal) var(--ease-out);
 }
 
 .queue-menu button {
@@ -1533,6 +1660,18 @@ button.mode-detail-download:disabled {
     0 8px,
     8px -8px,
     -8px 0;
+}
+
+/* A new image fades in. Opacity only: see the motion note on :root. */
+.preview-enter-fade {
+  animation: fade-in var(--duration-slow) var(--ease-out);
+}
+
+/* The fallback frame usually lasts a few ms, until the ratio is known; only
+   show it if it sticks around, so a switch does not fade in twice. */
+.preview-image-frame-fallback.preview-enter-fade {
+  animation-delay: 150ms;
+  animation-fill-mode: backwards;
 }
 
 /* Before AR is known, fall back to intrinsic image sizing. */
@@ -1629,6 +1768,25 @@ button.mode-detail-download:disabled {
   background: var(--accent);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
   pointer-events: none;
+  transition:
+    transform var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.compare-slider:hover .compare-handle-knob,
+body.is-slider-dragging .compare-handle-knob {
+  transform: translate(-50%, -50%) scale(1.12);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.4);
+}
+
+/* Result reveal: the handle sweeps from "before" to the middle once
+   (PreviewCanvas COMPARE_INTRO_MS). Removed on any input. */
+.compare-slider.is-intro .compare-img-before {
+  transition: clip-path 700ms var(--ease-in-out);
+}
+
+.compare-slider.is-intro .compare-handle {
+  transition: left 700ms var(--ease-in-out);
 }
 
 .compare-labels {
@@ -1648,6 +1806,7 @@ button.mode-detail-download:disabled {
   letter-spacing: 0.04em;
   color: #fff;
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+  animation: fade-in var(--duration-slow) var(--ease-out) 120ms backwards;
 }
 
 /* Suppress document selection while scrubbing the compare handle. */
@@ -1671,13 +1830,15 @@ body.is-slider-dragging * {
   padding: 24px;
   opacity: 0;
   pointer-events: none;
-  /* Keep in sync with useAnimatedPresence (default ANIMATION_DURATION_MS = 220). */
-  transition: opacity var(--duration-normal) var(--ease-out);
+  /* Closed values are the exit: faster, ease-in. .is-open is the enter.
+     Both must fit useAnimatedPresence (default ANIMATION_DURATION_MS = 220). */
+  transition: opacity var(--duration-fast) var(--ease-in);
 }
 
 .modal-backdrop.is-open {
   opacity: 1;
   pointer-events: auto;
+  transition: opacity var(--duration-normal) var(--ease-out);
 }
 
 .modal-card {
@@ -1694,15 +1855,17 @@ body.is-slider-dragging * {
   /* Slide only — scale was fighting WebKit compositing and read as choppy. */
   transform: translateY(6px);
   transition:
-    opacity var(--duration-normal) var(--ease-out),
-    transform var(--duration-normal) var(--ease-out);
+    opacity var(--duration-fast) var(--ease-in),
+    transform var(--duration-fast) var(--ease-in);
 }
 
 .modal-card.is-open {
   opacity: 1;
   transform: translateY(0);
   /* Slight fade lag (same idea as queue drawer body) so motion leads opacity. */
-  transition-delay: 30ms, 0ms;
+  transition:
+    opacity var(--duration-normal) var(--ease-out) 30ms,
+    transform var(--duration-normal) var(--ease-out);
 }
 
 .modal-header {
@@ -1886,17 +2049,30 @@ body.is-slider-dragging * {
 
 /* Theme segmented control (V2) */
 .settings-seg {
+  --seg-pad: 3px;
+  --seg-gap: 2px;
+  position: relative;
   display: flex;
-  padding: 3px;
+  padding: var(--seg-pad);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 10px;
-  gap: 2px;
+  gap: var(--seg-gap);
+}
+
+/* Sliding highlight (shared rules with .mode-seg-indicator). */
+.settings-seg-indicator {
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--fg) 12%, transparent);
 }
 
 .settings-seg-btn {
+  position: relative;
   flex: 1;
-  border: none;
+  /* Transparent border keeps every option the highlight's height. */
+  border: 1px solid transparent;
   background: transparent;
   padding: 0.45em 0.5em;
   border-radius: 7px;
@@ -1906,10 +2082,11 @@ body.is-slider-dragging * {
 }
 
 .settings-seg-btn[aria-pressed="true"] {
-  background: var(--bg-elevated);
   color: var(--fg);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--fg) 12%, transparent);
-  border: 1px solid var(--border);
+}
+
+.settings-seg-btn:hover:not(:disabled) {
+  border-color: transparent;
 }
 
 .settings-seg-btn:hover:not(:disabled):not([aria-pressed="true"]) {
@@ -2179,6 +2356,9 @@ body.is-slider-dragging * {
   border-radius: 50%;
   background: var(--fg-muted);
   flex-shrink: 0;
+  transition:
+    background-color var(--duration-normal) var(--ease-out),
+    box-shadow var(--duration-normal) var(--ease-out);
 }
 
 .settings-status-pill.tone-ok .settings-status-dot {
@@ -2319,6 +2499,8 @@ body.is-slider-dragging * {
   color: var(--fg);
   z-index: 300;
   font-size: 1.1rem;
+  /* Held back a beat so a fast cold start never flashes the message. */
+  animation: fade-in var(--duration-normal) var(--ease-out) 150ms backwards;
 }
 
 .download-modal-backdrop {
@@ -2332,12 +2514,13 @@ body.is-slider-dragging * {
   padding: 24px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--duration-normal) var(--ease-out);
+  transition: opacity var(--duration-fast) var(--ease-in);
 }
 
 .download-modal-backdrop.is-open {
   opacity: 1;
   pointer-events: auto;
+  transition: opacity var(--duration-normal) var(--ease-out);
 }
 
 .download-modal-card {
@@ -2349,15 +2532,18 @@ body.is-slider-dragging * {
   box-shadow: var(--shadow);
   color: var(--fg);
   opacity: 0;
-  transform: translateY(10px) scale(0.97);
+  transform: translateY(8px);
   transition:
-    opacity var(--duration-normal) var(--ease-out),
-    transform var(--duration-normal) var(--ease-out);
+    opacity var(--duration-fast) var(--ease-in),
+    transform var(--duration-fast) var(--ease-in);
 }
 
 .download-modal-card.is-open {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translateY(0);
+  transition:
+    opacity var(--duration-normal) var(--ease-out) 30ms,
+    transform var(--duration-normal) var(--ease-out);
 }
 
 .download-modal-card h3 {
@@ -2388,12 +2574,13 @@ body.is-slider-dragging * {
   padding: 24px;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--duration-normal) var(--ease-out);
+  transition: opacity var(--duration-fast) var(--ease-in);
 }
 
 .nc-license-modal-backdrop.is-open {
   opacity: 1;
   pointer-events: auto;
+  transition: opacity var(--duration-normal) var(--ease-out);
 }
 
 .nc-license-modal-card {
@@ -2405,15 +2592,18 @@ body.is-slider-dragging * {
   box-shadow: var(--shadow);
   color: var(--fg);
   opacity: 0;
-  transform: translateY(10px) scale(0.97);
+  transform: translateY(8px);
   transition:
-    opacity var(--duration-normal) var(--ease-out),
-    transform var(--duration-normal) var(--ease-out);
+    opacity var(--duration-fast) var(--ease-in),
+    transform var(--duration-fast) var(--ease-in);
 }
 
 .nc-license-modal-card.is-open {
   opacity: 1;
-  transform: translateY(0) scale(1);
+  transform: translateY(0);
+  transition:
+    opacity var(--duration-normal) var(--ease-out) 30ms,
+    transform var(--duration-normal) var(--ease-out);
 }
 
 .nc-license-modal-card h3 {
@@ -2447,7 +2637,103 @@ body.is-slider-dragging * {
   flex: 1;
 }
 
+/* ── Shared motion ─────────────────────────────────────── */
+
+/* Collapse (components/Collapse.tsx): height via grid rows, plus a fade.
+   Closed values are the exit; .is-open is the enter. */
+.collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  min-width: 0;
+  /* Cancel the parent's gap while collapsed (see --collapse-gap). */
+  margin-bottom: calc(-1 * var(--collapse-gap, 0px));
+  transition:
+    grid-template-rows var(--duration-normal) var(--ease-in-out),
+    opacity var(--duration-fast) var(--ease-in);
+}
+
+.collapse.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--duration-normal) var(--ease-out),
+    opacity var(--duration-normal) var(--ease-out) 40ms;
+}
+
+.collapse-clip {
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.collapse-content {
+  padding-bottom: var(--collapse-gap, 0px);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes fade-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+}
+
+/* Theme switch: crossfade surfaces for one beat (App.tsx adds the class).
+   Only non-inherited properties: transitioning an inherited one (color,
+   fill) on every element makes each nested level restart its transition
+   from its parent's in-between value, so deep text lags and goes
+   light-on-light for a moment. Text color switches at once instead.
+   transform/opacity are listed so in-flight motion, like the theme control's
+   highlight, keeps easing instead of jumping. */
+:root.is-theme-switching,
+:root.is-theme-switching *,
+:root.is-theme-switching *::before,
+:root.is-theme-switching *::after {
+  transition-property:
+    background-color, border-color, outline-color, box-shadow, opacity,
+    transform !important;
+  transition-duration: var(--duration-normal) !important;
+  transition-timing-function: var(--ease-in-out) !important;
+  transition-delay: 0s !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  /* Keep color/opacity feedback; drop movement and decorative entrances. */
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+
   .modal-backdrop,
   .modal-card,
   .modal-view,
@@ -2459,10 +2745,25 @@ body.is-slider-dragging * {
   .nc-license-modal-backdrop,
   .nc-license-modal-card,
   .mode-seg-btn,
+  .mode-seg-indicator,
+  .settings-seg-indicator,
   .mode-detail,
-  button.mode-detail-download {
+  button.mode-detail-download,
+  .queue-menu,
+  .collapse,
+  .watch-toggle-thumb,
+  .compare-handle-knob,
+  .preview-empty {
     animation: none;
     transition: none;
+  }
+
+  button:active:not(:disabled) {
+    transform: none;
+  }
+
+  .preview-canvas.is-dragging .preview-empty {
+    transform: none;
   }
 
   /* Only force full opacity when open — closed nodes must stay hidden or the
@@ -2474,7 +2775,9 @@ body.is-slider-dragging * {
   .download-modal-backdrop.is-open,
   .download-modal-card.is-open,
   .nc-license-modal-backdrop.is-open,
-  .nc-license-modal-card.is-open {
+  .nc-license-modal-card.is-open,
+  .queue-menu.is-open,
+  .collapse.is-open {
     opacity: 1;
     transform: none;
   }
