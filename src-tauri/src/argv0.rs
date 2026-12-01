@@ -35,7 +35,10 @@ pub fn ensure_absolute() {
         };
         // `exec` only returns on failure; the new process has an absolute
         // argv[0], so it never re-executes again.
-        let err = std::process::Command::new(&exe).arg0(&exe).args(args).exec();
+        let err = std::process::Command::new(&exe)
+            .arg0(&exe)
+            .args(args)
+            .exec();
         eprintln!("swiftmask: couldn't restart with an absolute argv[0]: {err}");
     }
 }
