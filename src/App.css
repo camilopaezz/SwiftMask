@@ -149,6 +149,16 @@
   transition-timing-function: var(--ease-in-out);
 }
 
+/* While the variables crossfade (App.tsx sets the class), elements' own
+   color transitions would re-ease toward the moving values and trail the
+   surfaces. Keep only movement; durations are untouched, so reduced
+   motion's 0s still holds. */
+:root.is-theme-switching *,
+:root.is-theme-switching *::before,
+:root.is-theme-switching *::after {
+  transition-property: transform, opacity !important;
+}
+
 /* System dark: apply dark vars unless the user forced light. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -2822,6 +2832,12 @@ body.is-slider-dragging * {
 
   button:active:not(:disabled) {
     transform: none;
+  }
+
+  /* A result sweep already running when the preference changes snaps. */
+  .compare-slider.is-intro .compare-img-before,
+  .compare-slider.is-intro .compare-handle {
+    transition: none;
   }
 
   .preview-canvas.is-dragging .preview-empty {
