@@ -88,6 +88,67 @@
   -webkit-text-size-adjust: 100%;
 }
 
+/*
+ * Theme crossfade: the theme colors are registered as <color> so the
+ * variables themselves can transition on :root. Every element reads the same
+ * in-between value, so text and surfaces change together (transitioning
+ * `color` on each element instead makes nested text lag its parent).
+ * Without @property support the theme just switches instantly.
+ */
+@property --bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --bg-rail {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --bg-preview {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --bg-elevated {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --fg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --fg-muted {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --border {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --checkerboard-bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+@property --checkerboard-tile {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
+
+:root {
+  transition-property:
+    --bg, --bg-rail, --bg-preview, --bg-elevated, --fg, --fg-muted, --border,
+    --checkerboard-bg, --checkerboard-tile;
+  transition-duration: var(--duration-normal);
+  transition-timing-function: var(--ease-in-out);
+}
+
 /* System dark: apply dark vars unless the user forced light. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -445,9 +506,14 @@ button.titlebar-close:hover:not(:disabled) {
 }
 
 /* Cold start: the real rail and preview fade in as the loading blocker goes.
-   No fill-mode: a lingering opacity animation makes a stacking context, which
-   would trap the rail's fixed modals (NC license, download) under the preview. */
-.app-rail:not(.app-rail--placeholder) > *,
+   Never animate an ancestor of the mode selector's fixed dialogs (NC
+   license, download): opacity animation makes a stacking context, which
+   would trap them under the preview. Hence the narrow rail selectors. */
+.app-rail:not(.app-rail--placeholder) > .app-rail-brand,
+.app-rail:not(.app-rail--placeholder) > .app-rail-footer,
+.app-rail-scroll .file-block,
+.mode-selector
+  > :not(.download-modal-backdrop, .nc-license-modal-backdrop, .collapse),
 .app-preview > * {
   animation: fade-in var(--duration-slow) var(--ease-out);
 }
@@ -2671,6 +2737,11 @@ body.is-slider-dragging * {
   padding-bottom: var(--collapse-gap, 0px);
 }
 
+/* The clip would cut an outset focus ring; draw it inside instead. */
+.collapse button:focus-visible {
+  outline-offset: -2px;
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;
@@ -2705,25 +2776,6 @@ body.is-slider-dragging * {
   }
 }
 
-/* Theme switch: crossfade surfaces for one beat (App.tsx adds the class).
-   Only non-inherited properties: transitioning an inherited one (color,
-   fill) on every element makes each nested level restart its transition
-   from its parent's in-between value, so deep text lags and goes
-   light-on-light for a moment. Text color switches at once instead.
-   transform/opacity are listed so in-flight motion, like the theme control's
-   highlight, keeps easing instead of jumping. */
-:root.is-theme-switching,
-:root.is-theme-switching *,
-:root.is-theme-switching *::before,
-:root.is-theme-switching *::after {
-  transition-property:
-    background-color, border-color, outline-color, box-shadow, opacity,
-    transform !important;
-  transition-duration: var(--duration-normal) !important;
-  transition-timing-function: var(--ease-in-out) !important;
-  transition-delay: 0s !important;
-}
-
 @media (prefers-reduced-motion: reduce) {
   /* Keep color/opacity feedback; drop movement and decorative entrances. */
   *,
@@ -2753,7 +2805,17 @@ body.is-slider-dragging * {
   .collapse,
   .watch-toggle-thumb,
   .compare-handle-knob,
-  .preview-empty {
+  .preview-empty,
+  /* Open states carry their own transition lists; match their specificity. */
+  .modal-backdrop.is-open,
+  .modal-card.is-open,
+  .modal-view.is-active,
+  .download-modal-backdrop.is-open,
+  .download-modal-card.is-open,
+  .nc-license-modal-backdrop.is-open,
+  .nc-license-modal-card.is-open,
+  .queue-menu.is-open,
+  .collapse.is-open {
     animation: none;
     transition: none;
   }
