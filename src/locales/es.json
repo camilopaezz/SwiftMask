@@ -292,6 +292,7 @@
     "reRun": "Reprocesar",
     "processTitle": "Procesar (Ctrl+Enter)",
     "processPendingTitle": "Procesar pendientes (Ctrl+Enter)",
+    "reRunSelectedTitle": "Procesar {{name}} de nuevo con el modo actual (Ctrl+Enter)",
     "cancelTitle": "Cancelar (Esc)",
     "queueRunningStatus": "{{done}}/{{total}} · {{name}} · {{stage}}",
     "queueIdleStatus": "{{total}} en cola · {{pending}} pendientes",
@@ -338,6 +339,8 @@
     "itemsAria": "Elementos de la cola",
     "retry": "Reintentar",
     "retryAria": "Reintentar {{name}}",
+    "reRun": "Procesar de nuevo con el modo actual",
+    "reRunAria": "Procesar {{name}} de nuevo",
     "showInFolder": "Mostrar en carpeta",
     "showInFolderAria": "Mostrar {{name}} en carpeta",
     "removeFromQueue": "Quitar de la cola",
@@ -345,7 +348,7 @@
     "processingSub": "{{name}} · {{progress}}%"
   },
   "preview": {
-    "dropToStart": "Suelta imágenes o una carpeta para iniciar una cola",
+    "dropToStart": "Suelta imágenes o una carpeta para empezar",
     "dropNow": "Suelta imágenes o una carpeta",
     "formats": "PNG, JPG, WEBP, BMP",
     "hint": "Seleccionar imagen · Ctrl+O · Pegar imagen · Ctrl+V · Abrir carpeta · Ctrl+Shift+O",

@@ -12,7 +12,8 @@ import {
 } from "../lib/currentImage";
 import { formatError, formatRevealFailedNotice } from "../lib/errorCopy";
 import { isProcessableMode } from "../lib/models";
-import { cancelQueueProcess, startQueueProcess } from "../lib/queueRunner";
+import { processQueue, queueRerunTarget } from "../lib/queue";
+import { cancelQueueProcess } from "../lib/queueRunner";
 import { showAppErrorNotice } from "../lib/showAppErrorNotice";
 import { usePresentValue } from "../lib/useAnimatedPresence";
 import { type ImageItem, useImageStore } from "../stores/imageStore";
@@ -45,6 +46,8 @@ export function ImagePanel() {
   const queueActive = useQueueStore((state) => state.active);
   const queueItems = useQueueStore((state) => state.items);
   const queueRunning = useQueueStore((state) => state.running);
+  const queueSelectedId = useQueueStore((state) => state.selectedId);
+  const queuePinnedId = useQueueStore((state) => state.pinnedId);
   const mode = useSettingsStore((state) => state.mode);
   const models = useSettingsStore((state) => state.models);
   const modalBlocksShortcuts = useUiStore(
@@ -68,12 +71,21 @@ export function ImagePanel() {
   const doneCount = queueItems.filter((i) => i.status === "done").length;
   const failedCount = queueItems.filter((i) => i.status === "failed").length;
   const processingItem = queueItems.find((i) => i.status === "processing");
+  // Nothing pending: Process re-runs the row in the preview (e.g. after a mode change).
+  const rerunTarget = queueActive
+    ? queueRerunTarget({
+        items: queueItems,
+        pinnedId: queuePinnedId,
+        selectedId: queueSelectedId,
+        running: queueRunning,
+      })
+    : null;
 
   const processDisabled = queueActive
     ? starting ||
       cancelling ||
       isUiLocked() ||
-      pendingCount === 0 ||
+      (pendingCount === 0 && !rerunTarget) ||
       !modeReady ||
       modalBlocksShortcuts
     : !hasImage ||
@@ -88,7 +100,7 @@ export function ImagePanel() {
     setStarting(true);
     try {
       if (queueActive) {
-        await startQueueProcess();
+        await processQueue();
       } else {
         await startProcess(prodStartProcessDeps());
       }
@@ -229,7 +241,11 @@ export function ImagePanel() {
             className="btn-primary"
             title={
               queueActive
-                ? t("imagePanel.processPendingTitle")
+                ? rerunTarget
+                  ? t("imagePanel.reRunSelectedTitle", {
+                      name: fileNameFromPath(rerunTarget.inputPath),
+                    })
+                  : t("imagePanel.processPendingTitle")
                 : t("imagePanel.processTitle")
             }
             onClick={() => void handleProcess()}
@@ -241,7 +257,9 @@ export function ImagePanel() {
               : queueActive
                 ? pendingCount > 0
                   ? t("imagePanel.processAll")
-                  : t("imagePanel.process")
+                  : rerunTarget
+                    ? t("imagePanel.reRun")
+                    : t("imagePanel.process")
                 : isDone
                   ? t("imagePanel.reRun")
                   : t("imagePanel.process")}

@@ -292,6 +292,7 @@
     "reRun": "Re-run",
     "processTitle": "Process (Ctrl+Enter)",
     "processPendingTitle": "Process pending (Ctrl+Enter)",
+    "reRunSelectedTitle": "Process {{name}} again with the current mode (Ctrl+Enter)",
     "cancelTitle": "Cancel (Esc)",
     "queueRunningStatus": "{{done}}/{{total}} · {{name}} · {{stage}}",
     "queueIdleStatus": "{{total}} in queue · {{pending}} pending",
@@ -338,6 +339,8 @@
     "itemsAria": "Queue items",
     "retry": "Retry",
     "retryAria": "Retry {{name}}",
+    "reRun": "Run again with the current mode",
+    "reRunAria": "Run {{name}} again",
     "showInFolder": "Show in folder",
     "showInFolderAria": "Show {{name}} in folder",
     "removeFromQueue": "Remove from queue",
@@ -345,7 +348,7 @@
     "processingSub": "{{name}} · {{progress}}%"
   },
   "preview": {
-    "dropToStart": "Drop images or a folder to start a queue",
+    "dropToStart": "Drop images or a folder to get started",
     "dropNow": "Drop images or a folder",
     "formats": "PNG, JPG, WEBP, BMP",
     "hint": "Select image · Ctrl+O · Paste image · Ctrl+V · Open folder · Ctrl+Shift+O",
