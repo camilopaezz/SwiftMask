@@ -330,6 +330,9 @@ export async function enqueueFromDrop(
     return "appended";
   }
 
+  // The folder/size checks above awaited: Process may have started since.
+  if (isProcessBusy()) return "busy";
+
   // No queue yet: one image opens on its own; a queue starts only once there
   // is a second image (several in one drop, or one more beside the open image).
   const current = imageStore.getState().current;
@@ -341,16 +344,10 @@ export async function enqueueFromDrop(
 
   if (!current && additions.length === 1 && deps.fromWatch !== true) {
     const [path] = additions as [string];
-    imageStore.getState().set({
-      id: crypto.randomUUID(),
-      inputPath: path,
-      outputPath: deriveOutputPath(path, settings.outputDir, settings.mode),
-      status: "ready",
-      progress: 0,
-      stage: null,
-      error: null,
+    const opened = await loadSingleImage(path, settings, {
+      askConfirm: deps.askConfirm,
     });
-    return "single";
+    return opened ? "single" : "busy";
   }
 
   // Dropping the open image again leaves it as it is.

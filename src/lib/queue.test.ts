@@ -170,6 +170,25 @@ describe("queue domain", () => {
       ]);
     });
 
+    it("leaves a single image alone if it starts processing during the drop", async () => {
+      await enqueueFromDrop(["/tmp/one.png"], settings, {
+        askConfirm: vi.fn(),
+        pathIsDir: async () => false,
+      });
+      const result = await enqueueFromDrop(["/tmp/two.png"], settings, {
+        askConfirm: vi.fn(),
+        // Process is pressed while the drop is still checking its paths.
+        pathIsDir: async () => {
+          imageStore.getState().patch({ status: "processing" });
+          return false;
+        },
+      });
+      expect(result).toBe("busy");
+      expect(queueStore.getState().active).toBe(false);
+      expect(imageStore.getState().current?.inputPath).toBe("/tmp/one.png");
+      expect(imageStore.getState().current?.status).toBe("processing");
+    });
+
     it("folder-watch arrivals never open as a single image", async () => {
       const result = await enqueueFromDrop(["/tmp/one.png"], settings, {
         askConfirm: vi.fn(),
