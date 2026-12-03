@@ -1,14 +1,18 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import i18n from "../i18n";
-import { imageStore } from "../stores/imageStore";
+import { type ImageItem, imageStore } from "../stores/imageStore";
 import {
   type QueueItem,
   type QueueSource,
+  type QueueState,
   queueStore,
+  resolveQueuePreviewId,
 } from "../stores/queueStore";
+import { settingsStore } from "../stores/settingsStore";
 import { uiStore } from "../stores/uiStore";
 import { isProcessBusy, type ProcessSettings } from "./currentImage";
 import { isImageFile } from "./imageExt";
+import { isProcessableMode } from "./models";
 import {
   baseName,
   deriveFolderOutputDir,
@@ -20,6 +24,8 @@ import {
   cancelQueueProcess,
   forceQueueIdle,
   isQueueRunActive,
+  type QueueRunnerDeps,
+  startQueueProcess,
   waitForQueueIdle,
 } from "./queueRunner";
 import {
@@ -118,11 +124,8 @@ function showInfo(title: string, body?: string): void {
 }
 
 export type EnqueueDropResult =
-  | "enqueued"
-  | "appended"
-  | "rejected"
-  | "busy"
-  | "cancelled";
+  /** One image with no queue: opened on its own (or already open). */
+  "single" | "enqueued" | "appended" | "rejected" | "busy" | "cancelled";
 
 /**
  * Cancel active run (if any), stop folder watch, clear queue → classic idle.
@@ -317,22 +320,149 @@ export async function enqueueFromDrop(
   const source = wasActive
     ? queueStore.getState().source
     : ({ kind: "drop" } as QueueSource);
-  // Dropping images onto a folder session: append with folder output rules.
-  const items = makeItems(fresh, settings, source, {
-    fromWatch: deps.fromWatch === true,
-  });
-
-  if (!wasActive) {
-    imageStore.getState().clear();
-  }
 
   if (wasActive) {
+    // Dropping images onto a folder session: append with folder output rules.
+    const items = makeItems(fresh, settings, source, {
+      fromWatch: deps.fromWatch === true,
+    });
     queueStore.getState().appendItems(items);
     return "appended";
   }
 
-  queueStore.getState().activateWithItems(items, { kind: "drop" });
+  // The folder/size checks above awaited: Process may have started since.
+  if (isProcessBusy()) return "busy";
+
+  // No queue yet: one image opens on its own; a queue starts only once there
+  // is a second image (several in one drop, or one more beside the open image).
+  const current = imageStore.getState().current;
+  const additions = current
+    ? fresh.filter(
+        (p) => normalizePathKey(p) !== normalizePathKey(current.inputPath),
+      )
+    : fresh;
+
+  if (!current && additions.length === 1 && deps.fromWatch !== true) {
+    const [path] = additions as [string];
+    const opened = await loadSingleImage(path, settings, {
+      askConfirm: deps.askConfirm,
+    });
+    return opened ? "single" : "busy";
+  }
+
+  // Dropping the open image again leaves it as it is.
+  if (additions.length === 0) return "single";
+
+  const items = makeItems(additions, settings, source, {
+    fromWatch: deps.fromWatch === true,
+  });
+  const leading = current ? [queueItemFromImage(current, settings)] : [];
+
+  imageStore.getState().clear();
+  queueStore.getState().activateWithItems([...leading, ...items], {
+    kind: "drop",
+  });
   return "enqueued";
+}
+
+/**
+ * The open single image as the first queue row, keeping its result: a finished
+ * image stays done (same output), a failed one stays failed, anything else
+ * waits for Process.
+ */
+function queueItemFromImage(
+  image: ImageItem,
+  settings: ProcessSettings,
+): QueueItem {
+  const status =
+    image.status === "done" && image.outputPath
+      ? "done"
+      : image.status === "error"
+        ? "failed"
+        : "pending";
+  const outputPath =
+    status === "done" && image.outputPath
+      ? image.outputPath
+      : deriveOutputPath(
+          image.inputPath,
+          resolveOutputDir(settings.outputDir, image.defaultOutputDir ?? null),
+          settings.mode,
+        );
+  return {
+    id: image.id,
+    inputPath: image.inputPath,
+    outputPath,
+    status,
+    progress: status === "done" ? 100 : 0,
+    stage: null,
+    error: status === "failed" ? image.error : null,
+    jobId: null,
+    ...(image.defaultOutputDir
+      ? { defaultOutputDir: image.defaultOutputDir }
+      : {}),
+  };
+}
+
+/**
+ * The finished or failed row the queue's Process button runs again: the row in
+ * the preview, once nothing is pending or running. Lets the user re-process an
+ * image after switching modes without re-adding it.
+ */
+export function queueRerunTarget(
+  state: Pick<QueueState, "items" | "pinnedId" | "selectedId" | "running">,
+): QueueItem | null {
+  if (state.running) return null;
+  if (
+    state.items.some((i) => i.status === "pending" || i.status === "processing")
+  ) {
+    return null;
+  }
+  const id = resolveQueuePreviewId(state);
+  const item = state.items.find((i) => i.id === id);
+  return item && (item.status === "done" || item.status === "failed")
+    ? item
+    : null;
+}
+
+/**
+ * Queue Process: drain pending rows, or, when none are pending, re-run the
+ * previewed finished/failed row with the current mode. A re-run that does not
+ * start (overwrite dialog cancelled, mode not ready, busy) puts the row back
+ * exactly as it was.
+ */
+export async function processQueue(
+  deps?: QueueRunnerDeps,
+): ReturnType<typeof startQueueProcess> {
+  const target = queueRerunTarget(queueStore.getState());
+  if (!target) return startQueueProcess(deps);
+
+  const { mode, models } = settingsStore.getState();
+  if (!isProcessableMode(mode, models)) return "blocked";
+
+  const before = target;
+  queueStore.getState().resetToPending(target.id);
+  let result: Awaited<ReturnType<typeof startQueueProcess>>;
+  try {
+    result = await startQueueProcess(deps);
+  } catch (err) {
+    restoreUnstartedRerun(before);
+    throw err;
+  }
+  if (result !== "started") restoreUnstartedRerun(before);
+  return result;
+}
+
+function restoreUnstartedRerun(before: QueueItem): void {
+  const now = queueStore.getState().items.find((i) => i.id === before.id);
+  if (now?.status !== "pending") return;
+  queueStore.getState().patchItem(before.id, {
+    status: before.status,
+    progress: before.progress,
+    stage: before.stage,
+    error: before.error,
+    jobId: before.jobId,
+    outputPath: before.outputPath,
+  });
 }
 
 export async function loadSingleImage(

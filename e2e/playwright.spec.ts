@@ -39,11 +39,12 @@ test.describe("SwiftMask", () => {
       )
       .toBe(true);
 
-    // Queue path: finish notice + row marked done (no single-image "Done" label).
+    // One dropped image stays a single image: finish notice + "Done", no queue.
     await expect(page.getByTestId("app-notice")).toContainText(/1 succeeded/i, {
       timeout: 10_000,
     });
-    await expect(page.locator(".queue-status.done")).toBeVisible();
+    await expect(page.locator(".image-panel-status")).toHaveText("Done");
+    await expect(page.locator(".queue-drawer")).toHaveCount(0);
 
     // Done state shows before/after comparison (img layers or slider).
     const previewImg = page.locator(".app-preview img").first();
@@ -145,16 +146,14 @@ test.describe("SwiftMask", () => {
 
     await page.getByRole("button", { name: /process/i }).click();
 
-    // Queue footer summarizes failures; friendly copy is on the finish notice /
-    // row title (not a single-image "Out of memory" status line).
+    // A single image shows the friendly error in the footer status line.
     await expect(page.locator(".image-panel-status.is-error")).toContainText(
-      /1 failed/i,
+      /out of memory/i,
       { timeout: 10_000 },
     );
     await expect(page.getByTestId("app-notice")).toContainText(/1 failed/i, {
       timeout: 10_000,
     });
-    await expect(page.locator(".queue-row.is-failed")).toBeVisible();
   });
 
   test("GPU fallback shows sticky notice and still completes", async ({
@@ -176,7 +175,7 @@ test.describe("SwiftMask", () => {
     await expect(notice).toBeVisible({ timeout: 10_000 });
     await expect(notice).toContainText("Finished on CPU");
     await expect(notice).toHaveAttribute("data-severity", "warning");
-    await expect(page.locator(".queue-status.done")).toBeVisible();
+    await expect(page.locator(".image-panel-status")).toHaveText("Done");
 
     await notice.getByRole("button", { name: "Dismiss notice" }).click();
     await expect(notice).toHaveCount(0);

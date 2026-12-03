@@ -65,6 +65,48 @@ test.describe("ingestion and queue", () => {
     await expect(page.locator(".queue-status.done")).toHaveCount(2);
   });
 
+  test("one drop opens a single image; a second drop starts the queue; a finished row re-runs", async ({
+    page,
+  }) => {
+    await boot(page);
+
+    await injectDrop(page, [PATH_A]);
+    await expect(page.locator(".file-block")).toContainText("alpha.png");
+    await expect(page.locator(".queue-drawer")).toHaveCount(0);
+
+    await injectDrop(page, [PATH_B]);
+    await expect(page.locator(".queue-drawer-pill")).toContainText("0/2");
+    await expect(page.getByText("2 images in queue")).toBeVisible();
+
+    await page.getByRole("button", { name: /process all/i }).click();
+    await expect(page.locator(".queue-status.done")).toHaveCount(2, {
+      timeout: 10_000,
+    });
+
+    // Nothing pending: Process becomes Re-run for the row in the preview.
+    await page.locator(".queue-row-main", { hasText: "alpha.png" }).click();
+    const rerun = page.getByRole("button", { name: "Re-run", exact: true });
+    await expect(rerun).toBeEnabled();
+    await rerun.click();
+
+    await expect
+      .poll(
+        async () =>
+          removeBgCalls(await mockCalls(page)).map((c) =>
+            JSON.stringify(c.args),
+          ),
+        { timeout: 10_000 },
+      )
+      .toEqual([
+        expect.stringContaining(PATH_A),
+        expect.stringContaining(PATH_B),
+        expect.stringContaining(PATH_A),
+      ]);
+    await expect(page.locator(".queue-status.done")).toHaveCount(2, {
+      timeout: 10_000,
+    });
+  });
+
   test("Open folder starts folder session and writes under sibling -nobg", async ({
     page,
   }) => {

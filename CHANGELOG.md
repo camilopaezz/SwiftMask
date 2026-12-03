@@ -20,6 +20,8 @@ Version numbers must stay in sync across `package.json`, `src-tauri/Cargo.toml`,
   - New images and queue rows fade in, queue status marks pop in, and the queue menu grows from its button
   - Switching theme crossfades the surfaces; dialogs close a bit faster than they open
   - Reduced-motion settings turn the movement off
+- Dropping a single image opens it on its own instead of starting a queue. Dropping a second image starts a queue with both, and the first keeps its result.
+- Queue images can be processed again, for example after switching quality mode. When nothing is pending, Process becomes **Re-run** for the image in the preview, and finished rows have a re-run button that queues them again.
 
 ### Fixed
 

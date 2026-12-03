@@ -299,6 +299,25 @@ export function QueueDrawer() {
                         />
                       </button>
                     )}
+                    {item.status === "done" && (
+                      <button
+                        type="button"
+                        className="queue-row-retry btn-ghost"
+                        title={t("queueDrawer.reRun")}
+                        aria-label={t("queueDrawer.reRunAria", { name })}
+                        disabled={running}
+                        tabIndex={drawerOpen ? 0 : -1}
+                        onClick={() =>
+                          queueStore.getState().resetToPending(item.id)
+                        }
+                      >
+                        <InlineSvg
+                          svg={rotateCcwIcon}
+                          className="queue-row-icon"
+                          aria-hidden
+                        />
+                      </button>
+                    )}
                     {item.status === "done" && item.outputPath && (
                       <button
                         type="button"

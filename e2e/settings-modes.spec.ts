@@ -61,7 +61,7 @@ test.describe("SwiftMask", () => {
     await bootAndLoadFixture(page);
     await page.getByRole("button", { name: /process/i }).click();
 
-    await expect(page.locator(".queue-status.done")).toBeVisible({
+    await expect(page.locator(".image-panel-status")).toHaveText("Done", {
       timeout: 10_000,
     });
 
