@@ -8,8 +8,10 @@ import {
   type ModelMode,
 } from "../lib/models";
 import { isNonCommercialModel } from "../lib/ncLicense";
+import { usePresentValue } from "../lib/useAnimatedPresence";
 import { useModelDownload } from "../lib/useModelDownload";
 import { useSettingsStore } from "../stores/settingsStore";
+import { Collapse } from "./Collapse";
 import { DownloadModal } from "./DownloadModal";
 import { NcLicenseModal } from "./NcLicenseModal";
 
@@ -41,6 +43,14 @@ export function ModeSelector() {
       : { text: t("modeSelector.commercialOk"), nc: false }
     : null;
 
+  const activeIndex = visibleModels.findIndex((m) => m.id === mode);
+  const downloadErrorLive = Boolean(
+    download.downloadError && !download.downloading,
+  );
+  const downloadError = usePresentValue(
+    downloadErrorLive && download.downloadError,
+  );
+
   const handleSelect = (model: ModelMeta) => {
     if (download.isBusy || modeLocked) return;
     if (isModelReady(model)) {
@@ -60,7 +70,15 @@ export function ModeSelector() {
         className="mode-seg"
         role="radiogroup"
         aria-label={t("modeSelector.qualityMode")}
+        style={{
+          ["--seg-count" as string]: String(visibleModels.length || 1),
+          ["--seg-index" as string]: String(Math.max(0, activeIndex)),
+        }}
       >
+        {/* One highlight that slides between options (see .mode-seg-indicator). */}
+        {activeIndex >= 0 && (
+          <span className="mode-seg-indicator" aria-hidden />
+        )}
         {visibleModels.map((model) => {
           const active = mode === model.id;
           const available = isModelReady(model);
@@ -104,33 +122,36 @@ export function ModeSelector() {
           className={`mode-detail${modeLocked ? " is-locked" : ""}`}
           data-testid="mode-detail"
         >
-          <strong className="mode-detail-name">{selected.name}</strong>
-          <div className="mode-detail-row">
-            <span>{t("modeSelector.model")}</span>
-            <b className="mode-detail-model">{selected.id}</b>
+          {/* Keyed so switching modes fades the new details in. */}
+          <div className="mode-detail-body" key={selected.id}>
+            <strong className="mode-detail-name">{selected.name}</strong>
+            <div className="mode-detail-row">
+              <span>{t("modeSelector.model")}</span>
+              <b className="mode-detail-model">{selected.id}</b>
+            </div>
+            <div className="mode-detail-row">
+              <span>{t("modeSelector.license")}</span>
+              <span
+                className={
+                  selectedLicense?.nc
+                    ? "mode-detail-license is-nc"
+                    : "mode-detail-license"
+                }
+              >
+                {selectedLicense?.text}
+              </span>
+            </div>
+            {!selectedReady && (
+              <button
+                type="button"
+                className="mode-detail-download"
+                disabled={download.isBusy || modeLocked}
+                onClick={() => download.startDownload(selected)}
+              >
+                {t("modeSelector.download")}
+              </button>
+            )}
           </div>
-          <div className="mode-detail-row">
-            <span>{t("modeSelector.license")}</span>
-            <span
-              className={
-                selectedLicense?.nc
-                  ? "mode-detail-license is-nc"
-                  : "mode-detail-license"
-              }
-            >
-              {selectedLicense?.text}
-            </span>
-          </div>
-          {!selectedReady && (
-            <button
-              type="button"
-              className="mode-detail-download"
-              disabled={download.isBusy || modeLocked}
-              onClick={() => download.startDownload(selected)}
-            >
-              {t("modeSelector.download")}
-            </button>
-          )}
         </div>
       )}
 
@@ -153,44 +174,45 @@ export function ModeSelector() {
         />
       )}
 
-      {download.downloadError && !download.downloading && (
-        <div
-          className="mode-download-error"
-          role="alert"
-          data-testid="download-error"
-        >
-          {(() => {
-            const copy = formatError(
-              download.downloadError.code,
-              download.downloadError.message,
-            );
-            return (
-              <>
-                <div className="mode-download-error-title">
-                  {copy.title}
-                  {download.downloadError.model.name
-                    ? ` — ${download.downloadError.model.name}`
-                    : ""}
-                </div>
-                {copy.body ? (
-                  <div className="mode-download-error-body">{copy.body}</div>
-                ) : null}
-              </>
-            );
-          })()}
-          <div className="mode-download-error-actions">
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={download.handleDownloadRetry}
-            >
-              {t("common.retry")}
-            </button>
-            <button type="button" onClick={download.handleDownloadErrorDismiss}>
-              {t("common.dismiss")}
-            </button>
+      {downloadError.rendered && downloadError.value && (
+        <Collapse open={downloadError.open} hidden={!downloadErrorLive}>
+          <div
+            className="mode-download-error"
+            role={downloadErrorLive ? "alert" : undefined}
+            data-testid={downloadErrorLive ? "download-error" : undefined}
+          >
+            {(() => {
+              const err = downloadError.value;
+              const copy = formatError(err.code, err.message);
+              return (
+                <>
+                  <div className="mode-download-error-title">
+                    {copy.title}
+                    {err.model.name ? ` — ${err.model.name}` : ""}
+                  </div>
+                  {copy.body ? (
+                    <div className="mode-download-error-body">{copy.body}</div>
+                  ) : null}
+                </>
+              );
+            })()}
+            <div className="mode-download-error-actions">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={download.handleDownloadRetry}
+              >
+                {t("common.retry")}
+              </button>
+              <button
+                type="button"
+                onClick={download.handleDownloadErrorDismiss}
+              >
+                {t("common.dismiss")}
+              </button>
+            </div>
           </div>
-        </div>
+        </Collapse>
       )}
     </div>
   );

@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import { usePresentValue } from "../lib/useAnimatedPresence";
 import { type NoticeSeverity, useUiStore } from "../stores/uiStore";
+import { Collapse } from "./Collapse";
 
 const AUTO_DISMISS_MS: Record<NoticeSeverity, number | null> = {
   info: 5000,
@@ -20,6 +22,8 @@ export function AppNotice() {
   const remainingRef = useRef(0);
   const deadlineRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Keeps the last notice on screen while the banner collapses away.
+  const presence = usePresentValue(notice);
 
   useEffect(() => {
     if (timerRef.current !== null) {
@@ -57,10 +61,13 @@ export function AppNotice() {
     };
   }, [notice, dismissNotice]);
 
-  if (!notice) return null;
+  const shown = presence.value;
+  if (!presence.rendered || !shown) return null;
 
-  const role = notice.severity === "error" ? "alert" : "status";
-  const canAutoDismiss = AUTO_DISMISS_MS[notice.severity] !== null;
+  // Only the live notice is announced and testable; the closing copy is not.
+  const live = notice !== null;
+  const role = shown.severity === "error" ? "alert" : "status";
+  const canAutoDismiss = live && AUTO_DISMISS_MS[shown.severity] !== null;
 
   const onMouseEnter = () => {
     if (!canAutoDismiss) return;
@@ -87,28 +94,35 @@ export function AppNotice() {
   };
 
   return (
-    <div
-      className={`app-notice is-${notice.severity}`}
-      role={role}
-      data-testid="app-notice"
-      data-severity={notice.severity}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
+    <Collapse
+      open={presence.open && live}
+      hidden={!live}
+      className="app-notice-collapse"
     >
-      <div className="app-notice-body">
-        <div className="app-notice-title">{notice.title}</div>
-        {notice.body ? (
-          <div className="app-notice-text">{notice.body}</div>
-        ) : null}
-      </div>
-      <button
-        type="button"
-        className="app-notice-dismiss"
-        aria-label={t("notice.dismiss")}
-        onClick={() => dismissNotice()}
+      <div
+        className={`app-notice is-${shown.severity}`}
+        role={live ? role : undefined}
+        data-testid={live ? "app-notice" : undefined}
+        data-severity={live ? shown.severity : undefined}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
       >
-        ✕
-      </button>
-    </div>
+        {/* Keyed so a replacing notice fades its text in. */}
+        <div className="app-notice-body" key={shown.id}>
+          <div className="app-notice-title">{shown.title}</div>
+          {shown.body ? (
+            <div className="app-notice-text">{shown.body}</div>
+          ) : null}
+        </div>
+        <button
+          type="button"
+          className="app-notice-dismiss"
+          aria-label={t("notice.dismiss")}
+          onClick={() => dismissNotice()}
+        >
+          ✕
+        </button>
+      </div>
+    </Collapse>
   );
 }
