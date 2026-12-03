@@ -210,6 +210,7 @@ fn ep_cpu() -> String {
     "cpu".into()
 }
 
+#[cfg(target_os = "linux")]
 fn ep_cuda() -> String {
     "cuda".into()
 }

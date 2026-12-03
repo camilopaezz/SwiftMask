@@ -10,10 +10,13 @@
 //! [`ensure_absolute`] re-executes the app once with argv[0] set to the real
 //! executable path, before anything else runs.
 
+#[cfg(target_os = "linux")]
 use std::ffi::OsStr;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 
 /// Whether argv[0] would make ORT look in the wrong directory.
+#[cfg(target_os = "linux")]
 fn needs_reexec(argv0: Option<&OsStr>) -> bool {
     argv0.is_some_and(|a| !Path::new(a).is_absolute())
 }
@@ -43,7 +46,7 @@ pub fn ensure_absolute() {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
