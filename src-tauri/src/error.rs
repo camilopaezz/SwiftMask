@@ -49,6 +49,10 @@ pub enum AppError {
     Oom(String),
     #[error("gpu detection error: {0}")]
     Gpu(String),
+    /// A GPU execution provider failed to register (missing CUDA libraries,
+    /// old driver, …). Jobs fall back to CPU on this; it maps to `gpu` on the wire.
+    #[error("execution provider unavailable: {0}")]
+    EpUnavailable(String),
     #[error("image unreadable: {0}")]
     ImageUnreadable(String),
     #[error("output failed: {0}")]
@@ -84,6 +88,7 @@ pub fn error_message(err: &AppError) -> String {
         | AppError::ModelUnknown(s)
         | AppError::Oom(s)
         | AppError::Gpu(s)
+        | AppError::EpUnavailable(s)
         | AppError::ImageUnreadable(s)
         | AppError::OutputFailed(s)
         | AppError::Config(s)
@@ -188,7 +193,7 @@ pub fn error_code(err: &AppError) -> &'static str {
         AppError::ModelNotReady(_) => code::MODEL_NOT_READY,
         AppError::ModelUnknown(_) => code::MODEL_UNKNOWN,
         AppError::Oom(_) => code::OOM,
-        AppError::Gpu(_) => code::GPU,
+        AppError::Gpu(_) | AppError::EpUnavailable(_) => code::GPU,
         AppError::ImageUnreadable(_) => code::IMAGE_UNREADABLE,
         AppError::OutputFailed(_) => code::OUTPUT_FAILED,
         AppError::Config(_) => code::CONFIG,
@@ -302,6 +307,10 @@ mod tests {
             code::OUTPUT_FAILED
         );
         assert_eq!(error_code(&AppError::Gpu("lspci failed".into())), code::GPU);
+        assert_eq!(
+            error_code(&AppError::EpUnavailable("libcublasLt.so.13 missing".into())),
+            code::GPU
+        );
         assert_eq!(
             error_code(&AppError::Config("invalid ep".into())),
             code::CONFIG

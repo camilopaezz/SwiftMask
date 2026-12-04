@@ -57,6 +57,9 @@ import "./App.css";
 
 type SettingsShellView = "settings" | "about";
 
+// --duration-normal (the theme variable crossfade) plus a frame.
+const THEME_CROSSFADE_MS = 260;
+
 function App() {
   const { t } = useTranslation();
   const [settingsVisible, setSettingsVisible] = useState(false);
@@ -76,13 +79,18 @@ function App() {
   const queueSelectedId = useQueueStore((state) => state.selectedId);
   const queuePinnedId = useQueueStore((state) => state.pinnedId);
   const ep = useSettingsStore((state) => state.ep);
+  const unavailableEp = useSettingsStore(
+    (state) =>
+      state.gpuInfo?.unavailable_eps?.find(
+        (u) => u.ep === state.ep?.toLowerCase(),
+      ) ?? null,
+  );
   const mode = useSettingsStore((state) => state.mode);
   const outputDir = useSettingsStore((state) => state.outputDir);
   const theme = useSettingsStore((state) => state.theme);
   const modalBlocksShortcuts = useUiStore(
     (state) => state.modalBlocksShortcuts,
   );
-  const notice = useUiStore((state) => state.notice);
   const { isDragging, paths } = useTauriFileDrop();
   const lastProcessedRef = useRef<string[] | null>(null);
   const themeSyncedRef = useRef(false);
@@ -123,13 +131,28 @@ function App() {
           ep: config.execution_provider,
           outputDir: config.output_dir,
         });
+        if (
+          config.execution_provider &&
+          config.execution_provider.toLowerCase() !== "cpu"
+        ) {
+          // Check the saved GPU provider in the background (about a second,
+          // in a child process) so the title bar can say if jobs will run on
+          // CPU instead. Failures only matter for that hint.
+          void invokeDetectGpu()
+            .then((gpuInfo) => {
+              if (!cancelled) settingsStore.setState({ gpuInfo });
+            })
+            .catch((err: unknown) => {
+              console.error("startup detect_gpu failed", err);
+            });
+        }
         if (!config.execution_provider) {
           setFirstRun(true);
-          const gpuInfo = await invokeDetectGpu();
+          // The benchmark checks each GPU provider and returns the result, so
+          // a separate detect_gpu call would only check them twice.
+          const result = await invokeRunBenchmark();
           if (cancelled) return;
-          settingsStore.setState({ gpuInfo });
-          await invokeRunBenchmark();
-          if (cancelled) return;
+          settingsStore.setState({ gpuInfo: result.gpu });
           const updated = await invokeGetConfig();
           if (cancelled) return;
           settingsStore.setState({ ep: updated.execution_provider });
@@ -244,13 +267,25 @@ function App() {
 
   // Keep the DOM + localStorage in sync with the theme store. `main.tsx`
   // applies and reads the initial value pre-paint; skip the first run here.
+  // The theme variables crossfade on :root (App.css); `is-theme-switching`
+  // pauses elements' own color transitions for that beat.
   useEffect(() => {
-    applyTheme(theme);
     if (!themeSyncedRef.current) {
       themeSyncedRef.current = true;
+      applyTheme(theme);
       return;
     }
+    const root = document.documentElement;
+    root.classList.add("is-theme-switching");
+    applyTheme(theme);
     persistTheme(theme);
+    const timer = window.setTimeout(() => {
+      root.classList.remove("is-theme-switching");
+    }, THEME_CROSSFADE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      root.classList.remove("is-theme-switching");
+    };
   }, [theme]);
 
   // Silent signed-updater check after cold start (stable channel only).
@@ -478,9 +513,10 @@ function App() {
       Boolean(current.inputPath && current.outputPath);
 
   return (
-    <div className={`app-shell${notice ? " has-notice" : ""}`}>
+    <div className="app-shell">
       <TitleBar
         ep={ep}
+        unavailable={unavailableEp}
         settingsButtonRef={settingsButtonRef}
         onOpenSettings={() => setSettingsVisible(true)}
       />

@@ -14,10 +14,12 @@ import { formatError, formatRevealFailedNotice } from "../lib/errorCopy";
 import { isProcessableMode } from "../lib/models";
 import { cancelQueueProcess, startQueueProcess } from "../lib/queueRunner";
 import { showAppErrorNotice } from "../lib/showAppErrorNotice";
+import { usePresentValue } from "../lib/useAnimatedPresence";
 import { type ImageItem, useImageStore } from "../stores/imageStore";
 import { fileNameFromPath, useQueueStore } from "../stores/queueStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useUiStore } from "../stores/uiStore";
+import { Collapse } from "./Collapse";
 import { ProgressBar, stageLabel } from "./ProgressBar";
 
 function statusLabel(item: ImageItem, t: (key: string) => string): string {
@@ -129,6 +131,26 @@ export function ImagePanel() {
     }
   };
 
+  // Progress and "Show in folder" slide open and closed instead of popping.
+  const progress = usePresentValue(
+    queueActive
+      ? queueRunning &&
+          processingItem && {
+            id: processingItem.id,
+            stage: processingItem.stage,
+            progress: processingItem.progress,
+          }
+      : current &&
+          isProcessing && {
+            id: current.id,
+            stage: current.stage,
+            progress: current.progress,
+          },
+  );
+  const showInFolder = usePresentValue(
+    canShowInFolder && !showCancel && !queueActive,
+  );
+
   const errorTitle = current?.error
     ? formatError(current.error.code, current.error.message).title
     : null;
@@ -173,14 +195,15 @@ export function ImagePanel() {
 
   return (
     <div className="image-panel">
-      {queueActive && queueRunning && processingItem && (
-        <ProgressBar
-          stage={processingItem.stage}
-          progress={processingItem.progress}
-        />
-      )}
-      {current && isProcessing && !queueActive && (
-        <ProgressBar stage={current.stage} progress={current.progress} />
+      {progress.rendered && progress.value && (
+        <Collapse open={progress.open}>
+          {/* Keyed per job so the fill starts from 0, not slides back. */}
+          <ProgressBar
+            key={progress.value.id}
+            stage={progress.value.stage}
+            progress={progress.value.progress}
+          />
+        </Collapse>
       )}
 
       {statusText !== null && (
@@ -192,10 +215,12 @@ export function ImagePanel() {
       )}
 
       <div className="image-panel-actions">
-        {canShowInFolder && !showCancel && !queueActive && (
-          <button type="button" onClick={() => void handleShowInFolder()}>
-            {t("imagePanel.showInFolder")}
-          </button>
+        {showInFolder.rendered && (
+          <Collapse open={showInFolder.open}>
+            <button type="button" onClick={() => void handleShowInFolder()}>
+              {t("imagePanel.showInFolder")}
+            </button>
+          </Collapse>
         )}
 
         {!showCancel ? (

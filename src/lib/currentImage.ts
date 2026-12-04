@@ -3,7 +3,7 @@ import i18n from "../i18n";
 import { type ImageItem, imageStore } from "../stores/imageStore";
 import { settingsStore } from "../stores/settingsStore";
 import { uiStore } from "../stores/uiStore";
-import { formatFallbackNotice } from "./errorCopy";
+import { type FallbackInfo, formatFallbackNotice } from "./errorCopy";
 import { showFinishNotice } from "./finishNotice";
 import { isProcessableMode } from "./models";
 import { shouldProceedWithOverwrite } from "./overwrite";
@@ -81,7 +81,7 @@ const discardedRunIds = new Set<string>();
  * Soft GPU→CPU fallback for the active single-image run. Surfaced at terminal
  * via showFinishNotice (same preference as the queue path).
  */
-let lastSingleFallback: { from_ep: string; to_ep: string } | null = null;
+let lastSingleFallback: FallbackInfo | null = null;
 
 /**
  * Avoid double finish banners when both the inference:error event and the
@@ -452,8 +452,13 @@ export function applyFallback(payload: InferenceFallbackPayload): void {
   lastSingleFallback = {
     from_ep: payload.from_ep,
     to_ep: payload.to_ep,
+    reason: payload.reason,
   };
-  const copy = formatFallbackNotice(payload.from_ep, payload.to_ep);
+  const copy = formatFallbackNotice(
+    payload.from_ep,
+    payload.to_ep,
+    payload.reason,
+  );
   uiStore.getState().showNotice({
     severity: "warning",
     title: copy.title,

@@ -1,0 +1,3 @@
+# Lock files are generated; collapse them in GitHub diffs and leave them out of language stats.
+src-tauri/Cargo.lock linguist-generated=true
+bun.lock linguist-generated=true

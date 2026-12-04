@@ -16,7 +16,13 @@ pub const VRAM_LEVEL3_THRESHOLD: u64 = 4 * 1024 * 1024 * 1024;
 pub struct GpuInfo {
     pub vendor: String,
     pub vram_bytes: Option<u64>,
+    /// Execution providers that passed [`crate::ep_probe::status`], GPU first,
+    /// always ending with CPU. From [`detect_hardware`] alone this is only what
+    /// the hardware suggests.
     pub available_eps: Vec<String>,
+    /// GPU providers the hardware suggests but that failed their probe.
+    #[serde(default)]
+    pub unavailable_eps: Vec<crate::ep_probe::UnavailableEp>,
     /// Display label, e.g. "Level1 (<4 GiB)" — matches session graph opt level.
     pub optimization: String,
 }
@@ -42,6 +48,7 @@ fn gpu_info(vendor: String, vram_bytes: Option<u64>, available_eps: Vec<String>)
         vendor,
         vram_bytes,
         available_eps,
+        unavailable_eps: Vec::new(),
         optimization: optimization_label(vram_bytes),
     }
 }
@@ -50,6 +57,8 @@ fn gpu_info(vendor: String, vram_bytes: Option<u64>, available_eps: Vec<String>)
 pub struct BenchmarkResult {
     pub ep_latencies: Vec<EpLatency>,
     pub winner_ep: String,
+    /// Freshly probed GPU info, so the UI can show what changed.
+    pub gpu: GpuInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,7 +67,27 @@ pub struct EpLatency {
     pub seconds: f64,
 }
 
+/// Hardware detection plus a real check of each GPU provider: one that fails
+/// [`crate::ep_probe::status`] moves from `available_eps` to `unavailable_eps`.
+/// The first call per provider loads a GPU session (about a second).
 pub fn detect_gpu() -> Result<GpuInfo, AppError> {
+    let mut info = detect_hardware()?;
+    let mut unavailable = Vec::new();
+    info.available_eps
+        .retain(|ep| match crate::ep_probe::status(ep) {
+            Ok(()) => true,
+            Err(u) => {
+                unavailable.push(u);
+                false
+            }
+        });
+    info.unavailable_eps = unavailable;
+    Ok(info)
+}
+
+/// Vendor, VRAM and the providers the hardware suggests, without loading
+/// anything. Cheap; used for VRAM-based session settings.
+pub fn detect_hardware() -> Result<GpuInfo, AppError> {
     #[cfg(target_os = "windows")]
     {
         detect_gpu_windows()
@@ -181,6 +210,7 @@ fn ep_cpu() -> String {
     "cpu".into()
 }
 
+#[cfg(target_os = "linux")]
 fn ep_cuda() -> String {
     "cuda".into()
 }
@@ -364,8 +394,13 @@ fn detect_gpu_windows() -> Result<GpuInfo, AppError> {
 }
 
 pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
+    // Re-probe so installing CUDA (or a driver) and re-running the benchmark
+    // picks up the change without restarting. Free warm sessions first: they
+    // can hold GBs of VRAM, and the probe child would run out of memory.
+    crate::inference::invalidate_all_sessions();
+    crate::ep_probe::forget_all();
     let gpu_info = detect_gpu()?;
-    let available_eps = gpu_info.available_eps;
+    let available_eps = gpu_info.available_eps.clone();
 
     let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
         64,
@@ -378,7 +413,7 @@ pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
     let tensor = crate::pipeline::preprocess(u2netp, &img)?;
 
     let mut ep_latencies = Vec::new();
-    // If the requested EP runtime is not installed, ORT silently falls back to CPU.
+    // Only providers that passed their probe, so a "CUDA" time is never a CPU run.
     for ep in available_eps {
         let seconds = crate::inference::with_session(
             "u2netp",
@@ -414,6 +449,7 @@ pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
     Ok(BenchmarkResult {
         ep_latencies,
         winner_ep: winner,
+        gpu: gpu_info,
     })
 }
 
@@ -542,7 +578,11 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn benchmark_runs_on_available_eps() {
-        let info = detect_gpu().unwrap();
+        // detect_gpu would re-run the test harness as a probe child, so check
+        // the hardware's EPs with the in-process probe instead.
+        let mut info = detect_hardware().unwrap();
+        info.available_eps
+            .retain(|ep| crate::inference::probe_ep(ep).is_ok());
         let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
             64,
             64,

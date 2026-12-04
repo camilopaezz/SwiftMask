@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { isUiLocked } from "../lib/busy";
 import { epLabel } from "../lib/epLabel";
 import {
+  formatUnavailableEp,
   formatUpdateCheckFailedCopy,
   formatUpdateInstallFailedCopy,
   formatUpToDateCopy,
@@ -157,7 +158,8 @@ export function SettingsPanel({
     if (epLocked) return;
     setLoading(true);
     try {
-      await invokeRunBenchmark();
+      const result = await invokeRunBenchmark();
+      setGpuInfo(result.gpu);
       const config = await invokeGetConfig();
       setEpInStore(config.execution_provider);
     } catch (err) {
@@ -329,7 +331,19 @@ export function SettingsPanel({
     <div className="settings-panel">
       <div className="settings-field">
         <div className="settings-field-label">{t("settings.theme")}</div>
-        <div className="settings-seg">
+        <div
+          className="settings-seg"
+          style={{
+            ["--seg-count" as string]: String(THEME_OPTIONS.length),
+            ["--seg-index" as string]: String(
+              Math.max(
+                0,
+                THEME_OPTIONS.findIndex((opt) => opt.value === theme),
+              ),
+            ),
+          }}
+        >
+          <span className="settings-seg-indicator" aria-hidden />
           {THEME_OPTIONS.map((opt) => (
             <button
               key={opt.value}
@@ -408,6 +422,16 @@ export function SettingsPanel({
             {t("settings.lockedWhileQueue")}
           </div>
         ) : null}
+        {!loading &&
+          (gpuInfo?.unavailable_eps ?? []).map((unavailable) => (
+            <div
+              key={unavailable.ep}
+              className="settings-provider-status settings-provider-unavailable"
+              title={unavailable.detail}
+            >
+              {formatUnavailableEp(unavailable.ep, unavailable.kind)}
+            </div>
+          ))}
       </div>
 
       <div className="settings-field">

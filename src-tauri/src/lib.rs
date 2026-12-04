@@ -1,7 +1,9 @@
+mod argv0;
 pub mod clipboard_import;
 pub mod commands;
 mod config;
 pub mod download;
+mod ep_probe;
 pub mod error;
 mod events;
 mod folder_watch;
@@ -14,6 +16,18 @@ pub mod job;
 pub mod models;
 pub mod pipeline;
 pub mod processing;
+
+/// Call first thing in `main`: on Linux, restarts the process if argv[0]
+/// isn't absolute, so ONNX Runtime finds its GPU provider libraries.
+pub fn ensure_absolute_argv0() {
+    argv0::ensure_absolute()
+}
+
+/// Exit code if this process was started to probe a GPU provider
+/// (see [`ep_probe::child_main`]); `None` for a normal launch.
+pub fn probe_child_main() -> Option<i32> {
+    ep_probe::child_main()
+}
 
 pub fn run() {
     tauri::Builder::default()

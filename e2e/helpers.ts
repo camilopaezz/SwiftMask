@@ -17,7 +17,8 @@ export const DEFAULT_CONFIG = {
   gpuInfo: {
     vendor: "NVIDIA",
     vram_bytes: 4_000_000_000,
-    available_eps: ["cuda", "cpu"],
+    available_eps: ["cuda", "cpu"] as string[],
+    unavailable_eps: [] as { ep: string; kind: string; detail: string }[],
     optimization: "Level1 (<4 GiB)",
   },
   benchmarkResult: {

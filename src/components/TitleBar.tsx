@@ -14,6 +14,8 @@ import settingsIcon from "../assets/icons/titlebar/settings.svg?raw";
 import squareIcon from "../assets/icons/titlebar/square.svg?raw";
 import xIcon from "../assets/icons/titlebar/x.svg?raw";
 import { epLabel } from "../lib/epLabel";
+import { formatUnavailableEp } from "../lib/errorCopy";
+import type { UnavailableEp } from "../lib/tauri";
 import {
   onWindowDragDoubleClick,
   onWindowDragMouseDown,
@@ -23,12 +25,15 @@ import { InlineSvg } from "./InlineSvg";
 
 export type TitleBarProps = {
   ep: string | null;
+  /** Set when the chosen GPU provider failed its check, so jobs run on CPU. */
+  unavailable?: UnavailableEp | null;
   onOpenSettings: () => void;
   settingsButtonRef?: Ref<HTMLButtonElement>;
 };
 
 export function TitleBar({
   ep,
+  unavailable,
   onOpenSettings,
   settingsButtonRef,
 }: TitleBarProps) {
@@ -69,13 +74,26 @@ export function TitleBar({
       onDoubleClick={(e) => onWindowDragDoubleClick(e, setMaximized)}
     >
       <div className="titlebar-left" data-tauri-drag-region>
-        <span
-          className="ep-chip"
-          title={ep ?? undefined}
-          data-tauri-drag-region
-        >
-          {epLabel(ep)}
-        </span>
+        {unavailable ? (
+          <span
+            key="fallback"
+            className="ep-chip ep-chip-fallback"
+            title={formatUnavailableEp(unavailable.ep, unavailable.kind)}
+            data-tauri-drag-region
+          >
+            {epLabel("cpu")}
+          </span>
+        ) : (
+          <span
+            // Keyed by label so a newly known provider fades in.
+            key={epLabel(ep)}
+            className="ep-chip"
+            title={ep ?? undefined}
+            data-tauri-drag-region
+          >
+            {epLabel(ep)}
+          </span>
+        )}
       </div>
 
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden />

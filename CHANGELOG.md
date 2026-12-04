@@ -6,6 +6,37 @@ Version numbers must stay in sync across `package.json`, `src-tauri/Cargo.toml`,
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-04
+
+Faster background removal, GPU acceleration that works in installed Linux builds, and smoother motion. Linux GPU acceleration now needs CUDA 13 and cuDNN 9 (was CUDA 12).
+
+### Changed
+
+- Background removal is about twice as fast on large photos: resizing before and after the model now uses SIMD Lanczos3 (12 MP image on CPU: ~2.7 s → ~1.5 s with Balanced). Masks are visually identical.
+- Preview images decode off the main thread, so the window stays responsive while large results load
+- Development builds optimize dependencies, so processing in `tauri dev` takes about a second instead of ~20 s
+- Updated dependencies: Tauri 2.12 and plugins, ONNX Runtime 1.31 (ort rc.15), Vite 8, Vitest 5, React 19.3, i18next 27
+- The Linux CUDA execution provider is now built for **CUDA 13** (plus cuDNN 9) instead of CUDA 12
+- Smoother motion across the app:
+  - When a result lands, the before/after handle sweeps across once to reveal the cut-out
+  - The quality-mode and theme selectors slide their highlight between options
+  - Notices, progress, download errors and "Show in folder" slide open and closed instead of popping in
+  - New images and queue rows fade in, queue status marks pop in, and the queue menu grows from its button
+  - Switching theme crossfades the surfaces; dialogs close a bit faster than they open
+  - Reduced-motion settings turn the movement off
+
+### Fixed
+
+- Switching between images no longer shows the new image stretched to the previous image's shape for a moment
+- Linux packages (AppImage, `.deb`, `.rpm`) now include ONNX Runtime's CUDA provider libraries. Before, installed Linux builds could not load CUDA and always ran on CPU. GPU acceleration needs the NVIDIA driver R580+, CUDA 13 and cuDNN 9.
+- Linux packages no longer install the internal `gen_model_registry` tool in `/usr/bin`
+- Max Quality's registered download size is now correct (~1.0 GB, was 173 MB), so its download progress is accurate when the server does not report a file size
+- When a model runs out of GPU memory, that mode runs straight on CPU for the next 10 minutes instead of retrying the GPU on every image. On a 4 GB GPU this saves roughly 18 s per Max Quality image in a batch. Changing the execution provider or rerunning the benchmark tries the GPU again sooner.
+- The app now checks that CUDA (Linux) or DirectML (Windows) actually works instead of assuming it from the GPU model. It runs a tiny test model once, in a separate process. Before, a missing CUDA library or an old driver made jobs silently run on CPU while the app still showed CUDA.
+  - Settings lists only providers that passed and says what to fix for the others, such as "CUDA 13 libraries not found" or "cuDNN 9 is missing".
+  - If the saved provider doesn't work, the title bar shows CPU and jobs run on CPU with a notice that says why.
+  - The benchmark only times providers that passed, and re-checks them, so installing CUDA and re-running it picks up the change without a restart.
+
 ## [1.3.0] - 2026-09-28
 
 ### Added

@@ -59,14 +59,37 @@ export function formatError(code: string, message: string): ErrorCopy {
   };
 }
 
-/** Sticky notice when GPU OOM fell back to CPU and the job still completed. */
-export function formatFallbackNotice(fromEp: string, toEp: string): ErrorCopy {
+/** GPU→CPU fallback, as sent in the `inference:fallback` event. */
+export type FallbackInfo = { from_ep: string; to_ep: string; reason?: string };
+
+/**
+ * Sticky notice when a job fell back to CPU and still completed: the GPU ran
+ * out of memory (`oom`), or the GPU provider doesn't work here (`unavailable`).
+ */
+export function formatFallbackNotice(
+  fromEp: string,
+  toEp: string,
+  reason?: string,
+): ErrorCopy {
   const from = epLabel(fromEp);
   const to = epLabel(toEp);
+  const bodyKey =
+    reason === "unavailable"
+      ? "errors.fallback.unavailableBody"
+      : "errors.fallback.body";
   return {
     title: i18n.t("errors.fallback.title"),
-    body: i18n.t("errors.fallback.body", { from, to }),
+    body: i18n.t(bodyKey, { from, to }),
   };
+}
+
+/** One-line advice for a GPU provider that failed its startup check. */
+export function formatUnavailableEp(ep: string, kind: string): string {
+  const hintKey = `settings.epUnavailable.${kind}`;
+  const hint = i18n.exists(hintKey)
+    ? i18n.t(hintKey)
+    : i18n.t("settings.epUnavailable.other");
+  return i18n.t("settings.epUnavailable.line", { ep: epLabel(ep), hint });
 }
 
 /** First-run GPU/benchmark soft-degrade (app continues on CPU). */

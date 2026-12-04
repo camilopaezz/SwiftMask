@@ -94,7 +94,8 @@
     },
     "fallback": {
       "title": "Finished on CPU",
-      "body": "GPU ran out of memory ({{from}} → {{to}}). Settings still use your GPU for next runs."
+      "body": "GPU ran out of memory ({{from}} → {{to}}). After a mode runs out of GPU memory, it uses CPU for up to 10 minutes; other modes still use your GPU. Re-run the benchmark in Settings to retry the GPU sooner.",
+      "unavailableBody": "{{from}} isn't working on this computer, so this ran on {{to}}. Settings shows what's missing; re-run the benchmark there once it's fixed."
     },
     "firstRunGpu": {
       "title": "Couldn't finish GPU setup",
@@ -195,6 +196,15 @@
     "themeDark": "Dark",
     "executionProvider": "Execution provider",
     "detectingProviders": "Detecting providers…",
+    "epUnavailable": {
+      "line": "{{ep}} isn't working: {{hint}}",
+      "cuda_missing": "CUDA 13 libraries not found. Install the CUDA 13 runtime, then re-run the benchmark.",
+      "cudnn_missing": "cuDNN 9 is missing or incomplete. Install cuDNN 9, then re-run the benchmark.",
+      "driver_missing": "the NVIDIA driver isn't installed (the open-source nouveau driver can't run CUDA). Install NVIDIA's driver R580 or newer, then re-run the benchmark.",
+      "driver_too_old": "the NVIDIA driver is too old. Update to R580 or newer, then re-run the benchmark.",
+      "provider_missing": "this install is missing ONNX Runtime's GPU files. Reinstall SwiftMask.",
+      "other": "it failed to start. Hover for details."
+    },
     "epLockedTitle": "Execution provider is locked while the queue is running",
     "benchmark": "Benchmark",
     "benchmarkRunning": "Running…",
