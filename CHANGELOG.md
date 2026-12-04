@@ -6,6 +6,10 @@ Version numbers must stay in sync across `package.json`, `src-tauri/Cargo.toml`,
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-04
+
+Faster background removal, GPU acceleration that works in installed Linux builds, and smoother motion. Linux GPU acceleration now needs CUDA 13 and cuDNN 9 (was CUDA 12).
+
 ### Changed
 
 - Background removal is about twice as fast on large photos: resizing before and after the model now uses SIMD Lanczos3 (12 MP image on CPU: ~2.7 s → ~1.5 s with Balanced). Masks are visually identical.
