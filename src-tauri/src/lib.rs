@@ -49,6 +49,7 @@ pub fn run() {
             commands::detect_gpu,
             commands::run_benchmark,
             commands::set_ep,
+            commands::set_model_precision,
             commands::list_models,
             commands::download_model,
             commands::cancel_download,

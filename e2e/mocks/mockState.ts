@@ -4,6 +4,7 @@ export type MockConfig = {
   config: {
     execution_provider: string | null;
     output_dir: string | null;
+    model_precision?: string | null;
   };
   gpuInfo: {
     vendor: string;

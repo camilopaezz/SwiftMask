@@ -59,6 +59,13 @@ export function invoke<T>(
       }
       return Promise.resolve(undefined as T);
     }
+    case "set_model_precision": {
+      const precision = args?.precision;
+      if (typeof precision === "string") {
+        state.config.config.model_precision = precision;
+      }
+      return Promise.resolve(undefined as T);
+    }
     case "list_models":
       return Promise.resolve(state.config.models as T);
     case "download_model": {

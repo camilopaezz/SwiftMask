@@ -42,11 +42,44 @@ pub const BIREFNET_GENERAL_LITE_SHA256: &str =
 pub const RMBG_2_0_SHA256: &str =
     "5b486f08200f513f460da46dd701db5fbb47d79b4be4b708a19444bcd4e79958";
 
+// Compact (fp16) variants. Same networks and pre/postprocessing, half-precision
+// weights: about half the download and half the GPU memory. Checked on a 4 GB
+// GTX 1650 against the fp32 masks (High IoU 0.9999, Balanced+ identical).
+//   birefnet-lite-512 fp16 : same repo/commit as High fp32, onnx/model_fp16.onnx
+//   rmbg-1.4 fp16          : briaai/RMBG-1.4 onnx/model_fp16.onnx (official)
+
+pub const BIREFNET_GENERAL_LITE_FP16_SHA256: &str =
+    "eff9216bb2f9d3f023d9c2b7196845a7485739ab1f231593633e4d2344ffc516";
+
+/// Pinned so the fp16 file cannot change under a fixed SHA-256.
+pub const RMBG_1_4_HF_COMMIT: &str = "da1d078376e6691105a5530a374a010627fc60b5";
+pub const RMBG_1_4_FP16_SHA256: &str =
+    "9fdfdb41866d872e0acf4a010c35c1a8547bf0eebe0d1544406bbf1c824cb59d";
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PostprocessKind {
     #[default]
     MinMax,
     SigmoidMinMax,
+}
+
+/// Weight precision of a model file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Precision {
+    #[default]
+    Fp32,
+    /// Half-precision weights ("Compact" in the UI).
+    Fp16,
+}
+
+impl Precision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Precision::Fp32 => "fp32",
+            Precision::Fp16 => "fp16",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +96,8 @@ pub struct ModelEntry {
     pub download_url: String,
     pub sha256: String,
     pub bundled: bool,
+    #[serde(default)]
+    pub precision: Precision,
     #[serde(skip, default)]
     pub postprocess: PostprocessKind,
 }
@@ -74,6 +109,8 @@ pub struct ModelMeta {
     #[serde(flatten)]
     pub entry: ModelEntry,
     pub downloaded: bool,
+    /// Whether this mode has a Compact (fp16) variant.
+    pub has_compact: bool,
 }
 
 impl ModelMeta {
@@ -81,6 +118,7 @@ impl ModelMeta {
         Self {
             entry: entry.clone(),
             downloaded,
+            has_compact: compact_variant(&entry.id).is_some(),
         }
     }
 }
@@ -101,6 +139,7 @@ fn registry() -> &'static [ModelEntry] {
                 download_url: "".into(),
                 sha256: U2NETP_SHA256.into(),
                 bundled: true,
+                precision: Precision::Fp32,
                 postprocess: PostprocessKind::MinMax,
             },
             ModelEntry {
@@ -116,6 +155,7 @@ fn registry() -> &'static [ModelEntry] {
                 download_url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx".into(),
                 sha256: ISNET_GENERAL_USE_SHA256.into(),
                 bundled: false,
+                precision: Precision::Fp32,
                 postprocess: PostprocessKind::MinMax,
             },
             ModelEntry {
@@ -131,6 +171,7 @@ fn registry() -> &'static [ModelEntry] {
                 download_url: "https://huggingface.co/briaai/RMBG-1.4/resolve/main/onnx/model.onnx".into(),
                 sha256: RMBG_1_4_SHA256.into(),
                 bundled: false,
+                precision: Precision::Fp32,
                 postprocess: PostprocessKind::MinMax,
             },
             ModelEntry {
@@ -150,6 +191,7 @@ fn registry() -> &'static [ModelEntry] {
                 ),
                 sha256: BIREFNET_GENERAL_LITE_SHA256.into(),
                 bundled: false,
+                precision: Precision::Fp32,
                 postprocess: PostprocessKind::SigmoidMinMax,
             },
             ModelEntry {
@@ -166,6 +208,7 @@ fn registry() -> &'static [ModelEntry] {
                 download_url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/bria-rmbg-2.0.onnx".into(),
                 sha256: RMBG_2_0_SHA256.into(),
                 bundled: false,
+                precision: Precision::Fp32,
                 postprocess: PostprocessKind::MinMax,
             },
         ]
@@ -174,8 +217,94 @@ fn registry() -> &'static [ModelEntry] {
 }
 
 /// Static model registry (no download state). Used by inference and codegen.
+/// Lists the full-precision entry of each mode; see [`compact_variant`].
 pub fn static_registry() -> &'static [ModelEntry] {
     registry()
+}
+
+/// The Compact (fp16) file for a mode, as a full entry: same id, input size,
+/// normalization and postprocess as the fp32 entry, different file/URL/SHA/size.
+/// Keeping the id means output names, mode selection and job ids do not change.
+pub fn compact_variant(model_id: &str) -> Option<&'static ModelEntry> {
+    static COMPACT: LazyLock<Vec<ModelEntry>> = LazyLock::new(|| {
+        let derive = |id: &str, file: &str, size_bytes: u64, url: String, sha: &str| {
+            let base = registry()
+                .iter()
+                .find(|m| m.id == id)
+                .expect("compact variant of a registered model");
+            ModelEntry {
+                file: file.into(),
+                size_bytes,
+                download_url: url,
+                sha256: sha.into(),
+                precision: Precision::Fp16,
+                ..base.clone()
+            }
+        };
+        vec![
+            derive(
+                "rmbg-1.4",
+                "rmbg-1.4-fp16.onnx",
+                88_217_533,
+                format!(
+                    "https://huggingface.co/briaai/RMBG-1.4/resolve/{RMBG_1_4_HF_COMMIT}/onnx/model_fp16.onnx"
+                ),
+                RMBG_1_4_FP16_SHA256,
+            ),
+            derive(
+                "birefnet-general-lite",
+                "birefnet-lite-512-fp16.onnx",
+                98_484_532,
+                format!(
+                    "https://huggingface.co/studioludens/birefnet-lite-512/resolve/{BIREFNET_LITE_512_HF_COMMIT}/onnx/model_fp16.onnx"
+                ),
+                BIREFNET_GENERAL_LITE_FP16_SHA256,
+            ),
+        ]
+    });
+    COMPACT.iter().find(|m| m.id == model_id)
+}
+
+/// `model_precision` setting values.
+pub const PRECISION_AUTO: &str = "auto";
+pub const PRECISION_FULL: &str = "full";
+pub const PRECISION_COMPACT: &str = "compact";
+
+/// GPUs at or under this much VRAM get Compact models in Auto. Covers 4 GB
+/// cards (which report a little over or under 4 GiB) but not 6 GB ones. On a
+/// 4 GB card the desktop and other apps often hold 1-2 GB, which is what made
+/// High (fp32 needs ~1.5 GiB of arena) run out of memory; fp16 needs ~0.75 GiB.
+pub const AUTO_COMPACT_MAX_VRAM: u64 = 4608 * 1024 * 1024;
+
+/// Resolve the `model_precision` setting. Auto picks Compact only on a GPU
+/// provider with a small, known amount of VRAM: on CPU fp16 weights are not
+/// faster, and on bigger GPUs fp32 fits and is usually as fast or faster.
+/// Unknown setting values behave like Auto.
+pub fn effective_precision(setting: &str, ep: &str, vram: Option<u64>) -> Precision {
+    match setting {
+        PRECISION_FULL => Precision::Fp32,
+        PRECISION_COMPACT => Precision::Fp16,
+        _ => {
+            let gpu = !ep.eq_ignore_ascii_case(crate::inference::EP_CPU);
+            match vram {
+                Some(bytes) if gpu && bytes <= AUTO_COMPACT_MAX_VRAM => Precision::Fp16,
+                _ => Precision::Fp32,
+            }
+        }
+    }
+}
+
+/// The file a job or download should use for `model_id` at `precision`.
+/// Modes without a Compact variant always use their fp32 entry.
+pub fn active_variant(
+    model_id: &str,
+    precision: Precision,
+) -> Result<&'static ModelEntry, AppError> {
+    let full = find_model(model_id)?;
+    Ok(match precision {
+        Precision::Fp16 => compact_variant(model_id).unwrap_or(full),
+        Precision::Fp32 => full,
+    })
 }
 
 pub fn find_model(model_id: &str) -> Result<&'static ModelEntry, AppError> {
@@ -236,17 +365,20 @@ pub fn purge_legacy_orphan_model_files(cache_dir: &Path) {
     }
 }
 
-pub fn list_models(app: &AppHandle) -> Result<Vec<ModelMeta>, AppError> {
+/// The catalog at `precision`: each mode reports the file it would use
+/// (size, SHA, precision) and whether that file is on disk.
+pub fn list_models(app: &AppHandle, precision: Precision) -> Result<Vec<ModelMeta>, AppError> {
     let cache_dir = model_cache_dir(app)?;
     purge_legacy_orphan_model_files(&cache_dir);
-    Ok(static_registry()
+    static_registry()
         .iter()
         .map(|m| {
+            let m = active_variant(&m.id, precision)?;
             // Empty files (failed/killed Windows downloads) must not count as ready.
             let downloaded = m.bundled || is_nonempty_file(&cache_dir.join(&m.file));
-            ModelMeta::from_entry(m, downloaded)
+            Ok(ModelMeta::from_entry(m, downloaded))
         })
-        .collect())
+        .collect()
 }
 
 fn partial_path_for(file_path: &Path) -> PathBuf {
@@ -307,8 +439,9 @@ pub async fn download_model(
     app: &AppHandle,
     state: &Arc<DownloadState>,
     model_id: &str,
+    precision: Precision,
 ) -> Result<(), AppError> {
-    let model = find_model(model_id)?;
+    let model = active_variant(model_id, precision)?;
     // Bundled models are already in-binary — do not take the single-flight slot.
     if model.bundled {
         return Ok(());
@@ -800,6 +933,106 @@ mod tests {
     }
 
     #[test]
+    fn compact_variants_keep_mode_and_processing() {
+        for id in ["rmbg-1.4", "birefnet-general-lite"] {
+            let full = find_model(id).unwrap();
+            let compact = compact_variant(id).unwrap();
+            assert_eq!(compact.id, full.id);
+            assert_eq!(compact.name, full.name);
+            assert_eq!(compact.input_size, full.input_size);
+            assert_eq!(compact.mean, full.mean);
+            assert_eq!(compact.std, full.std);
+            assert_eq!(compact.license, full.license);
+            assert_eq!(compact.postprocess, full.postprocess);
+            assert_eq!(full.precision, Precision::Fp32);
+            assert_eq!(compact.precision, Precision::Fp16);
+            // Own cache file, so switching precision never overwrites the other.
+            assert_ne!(compact.file, full.file);
+            assert_eq!(compact.sha256.len(), 64);
+            assert_ne!(compact.sha256, full.sha256);
+            assert!(compact.size_bytes * 2 < full.size_bytes + full.size_bytes / 10);
+            assert!(
+                !compact.download_url.contains("/resolve/main/"),
+                "compact URL must pin a commit, got {}",
+                compact.download_url
+            );
+        }
+        // Balanced and Max have no vetted fp16 build; Turbo is bundled.
+        for id in ["u2netp", "isnet-general-use", "rmbg-2.0"] {
+            assert!(compact_variant(id).is_none(), "{id}");
+        }
+    }
+
+    #[test]
+    fn active_variant_falls_back_to_full_without_compact() {
+        let high = active_variant("birefnet-general-lite", Precision::Fp16).unwrap();
+        assert_eq!(high.file, "birefnet-lite-512-fp16.onnx");
+        let high = active_variant("birefnet-general-lite", Precision::Fp32).unwrap();
+        assert_eq!(high.file, "birefnet-lite-512.onnx");
+        let max = active_variant("rmbg-2.0", Precision::Fp16).unwrap();
+        assert_eq!(max.file, "rmbg-2.0.onnx");
+        assert_eq!(max.precision, Precision::Fp32);
+        assert!(active_variant("nope", Precision::Fp16).is_err());
+    }
+
+    #[test]
+    fn effective_precision_auto_uses_compact_on_small_gpus_only() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let auto = PRECISION_AUTO;
+        assert_eq!(
+            effective_precision(auto, "cuda", Some(4 * GIB)),
+            Precision::Fp16
+        );
+        // DXCore can report a 4 GB card slightly above 4 GiB.
+        assert_eq!(
+            effective_precision(auto, "DirectML", Some(4 * GIB + 200 * 1024 * 1024)),
+            Precision::Fp16
+        );
+        assert_eq!(
+            effective_precision(auto, "cuda", Some(2 * GIB)),
+            Precision::Fp16
+        );
+        assert_eq!(
+            effective_precision(auto, "cuda", Some(6 * GIB)),
+            Precision::Fp32
+        );
+        assert_eq!(effective_precision(auto, "cuda", None), Precision::Fp32);
+        assert_eq!(
+            effective_precision(auto, "cpu", Some(2 * GIB)),
+            Precision::Fp32
+        );
+        assert_eq!(
+            effective_precision("bogus", "cuda", Some(2 * GIB)),
+            Precision::Fp16
+        );
+    }
+
+    #[test]
+    fn effective_precision_manual_choice_wins() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        assert_eq!(
+            effective_precision(PRECISION_FULL, "cuda", Some(2 * GIB)),
+            Precision::Fp32
+        );
+        assert_eq!(
+            effective_precision(PRECISION_COMPACT, "cpu", None),
+            Precision::Fp16
+        );
+    }
+
+    #[test]
+    fn model_meta_reports_precision_and_compact_availability() {
+        let meta = ModelMeta::from_entry(compact_variant("rmbg-1.4").unwrap(), false);
+        let value = serde_json::to_value(&meta).unwrap();
+        assert_eq!(value["precision"], "fp16");
+        assert_eq!(value["has_compact"], true);
+        let meta = ModelMeta::from_entry(find_model("isnet-general-use").unwrap(), true);
+        let value = serde_json::to_value(&meta).unwrap();
+        assert_eq!(value["precision"], "fp32");
+        assert_eq!(value["has_compact"], false);
+    }
+
+    #[test]
     fn rmbg_2_0_metadata() {
         let m = find_model("rmbg-2.0").unwrap();
         assert_eq!(m.input_size, 1024);
@@ -869,6 +1102,7 @@ mod tests {
             download_url: format!("http://127.0.0.1:{}/test.bin", port),
             sha256: expected_hash.clone(),
             bundled: false,
+            precision: Precision::Fp32,
             postprocess: PostprocessKind::MinMax,
         };
         let temp = tempfile::tempdir().unwrap();
@@ -939,6 +1173,7 @@ mod tests {
             download_url: format!("http://127.0.0.1:{}/test.bin", port),
             sha256: expected_hash.clone(),
             bundled: false,
+            precision: Precision::Fp32,
             postprocess: PostprocessKind::MinMax,
         };
         let temp = tempfile::tempdir().unwrap();
@@ -983,6 +1218,7 @@ mod tests {
             download_url: format!("http://127.0.0.1:{}/test.bin", port),
             sha256: "0000000000000000000000000000000000000000000000000000000000000001".into(),
             bundled: false,
+            precision: Precision::Fp32,
             postprocess: PostprocessKind::MinMax,
         };
         let temp = tempfile::tempdir().unwrap();
@@ -1045,6 +1281,7 @@ mod tests {
             download_url: format!("http://127.0.0.1:{}/test.bin", port),
             sha256,
             bundled: false,
+            precision: Precision::Fp32,
             postprocess: PostprocessKind::MinMax,
         }
     }
@@ -1111,6 +1348,7 @@ mod tests {
             download_url: "http://127.0.0.1:9/nope".into(),
             sha256: expected_hash.clone(),
             bundled: false,
+            precision: Precision::Fp32,
             postprocess: PostprocessKind::MinMax,
         };
 

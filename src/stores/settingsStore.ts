@@ -3,6 +3,7 @@ import { createStore } from "zustand/vanilla";
 import {
   type ModelMeta,
   type ModelMode,
+  type ModelPrecisionSetting,
   PREFERRED_DEFAULT_MODE,
   resolveMode,
 } from "../lib/models";
@@ -15,6 +16,8 @@ export type SettingsState = {
   models: ModelMeta[];
   outputDir: string | null;
   ep: string | null;
+  /** Model size setting (Auto / Full / Compact). */
+  modelPrecision: ModelPrecisionSetting;
   theme: Theme;
   gpuInfo: GpuInfo | null;
   runtimeInfo: RuntimeInfo | null;
@@ -29,6 +32,7 @@ export type SettingsActions = {
   markModelDownloaded: (modelId: string) => void;
   setOutputDir: (outputDir: string | null) => void;
   setEp: (ep: string | null) => void;
+  setModelPrecision: (modelPrecision: ModelPrecisionSetting) => void;
   setTheme: (theme: Theme) => void;
   setGpuInfo: (gpuInfo: GpuInfo | null) => void;
   setRuntimeInfo: (runtimeInfo: RuntimeInfo | null) => void;
@@ -42,6 +46,7 @@ export const settingsStore = createStore<SettingsState & SettingsActions>(
     models: [],
     outputDir: null,
     ep: null,
+    modelPrecision: "auto",
     theme: "system",
     gpuInfo: null,
     runtimeInfo: null,
@@ -60,6 +65,7 @@ export const settingsStore = createStore<SettingsState & SettingsActions>(
       })),
     setOutputDir: (outputDir) => set({ outputDir }),
     setEp: (ep) => set({ ep }),
+    setModelPrecision: (modelPrecision) => set({ modelPrecision }),
     setTheme: (theme) => set({ theme }),
     setGpuInfo: (gpuInfo) => set({ gpuInfo }),
     setRuntimeInfo: (runtimeInfo) => set({ runtimeInfo }),

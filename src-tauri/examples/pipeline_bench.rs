@@ -13,6 +13,8 @@
 //! Without `BENCH_IMAGE` a synthetic 4032x3024 JPEG (12 MP phone photo) is used.
 //! Without `BENCH_ONNX` the bundled u2netp model runs.
 //! `BENCH_EP=cuda` runs on CUDA and fails instead of silently falling back to CPU.
+//! `BENCH_GPU_MEM_MIB=1024` caps the CUDA arena, to check a model fits a smaller GPU.
+//! `BENCH_APP_SESSION=fp16` loads the session the way the app does for that precision.
 
 use std::time::{Duration, Instant};
 
@@ -36,6 +38,16 @@ fn time<T>(label: &str, runs: usize, mut f: impl FnMut() -> T) -> T {
 }
 
 fn load_session(onnx: &[u8], ep: &str) -> ort::session::Session {
+    // BENCH_APP_SESSION=fp16|fp32: load exactly as the app does for that precision
+    // (lenient CPU fallback; fp16 CUDA uses the default cuDNN conv algorithm).
+    if let Ok(p) = std::env::var("BENCH_APP_SESSION") {
+        let precision = if p == "fp16" {
+            models::Precision::Fp16
+        } else {
+            models::Precision::Fp32
+        };
+        return inference::load_session_with_precision(onnx, ep, precision).unwrap();
+    }
     if ep != inference::EP_CUDA {
         return inference::load_session_from_bytes(onnx, ep).unwrap();
     }
@@ -57,6 +69,22 @@ fn cuda_session(onnx: &[u8]) -> ort::session::Session {
             .with_arena_extend_strategy(ort::ep::ArenaExtendStrategy::SameAsRequested)
             .with_conv_algorithm_search(ort::ep::cuda::ConvAlgorithmSearch::Heuristic)
             .with_conv_max_workspace(false);
+    }
+    // BENCH_CONV_ALGO=exhaustive|heuristic|default: cuDNN conv algorithm search.
+    if let Ok(algo) = std::env::var("BENCH_CONV_ALGO") {
+        use ort::ep::cuda::ConvAlgorithmSearch as A;
+        cuda = cuda.with_conv_algorithm_search(match algo.as_str() {
+            "exhaustive" => A::Exhaustive,
+            "heuristic" => A::Heuristic,
+            _ => A::Default,
+        });
+    }
+    // BENCH_GPU_MEM_MIB=1024: cap the CUDA arena to emulate a smaller / busier GPU.
+    if let Some(mib) = std::env::var("BENCH_GPU_MEM_MIB")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        cuda = cuda.with_memory_limit(mib * 1024 * 1024);
     }
     let mut builder =
         ort::session::Session::builder(inference::ort_environment().unwrap()).unwrap();
@@ -139,6 +167,19 @@ fn main() {
     let output = time("inference", runs, || {
         inference::run(&mut session, &tensor).unwrap()
     });
+
+    // Raw output range: a reduced-precision model that overflows shows up here
+    // as NaN/inf or a collapsed range before postprocess hides it as a blank mask.
+    let (mut lo, mut hi, mut bad) = (f32::INFINITY, f32::NEG_INFINITY, 0usize);
+    for &v in output.iter() {
+        if v.is_finite() {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        } else {
+            bad += 1;
+        }
+    }
+    println!("output range     [{lo:.3}, {hi:.3}], non-finite {bad}");
 
     let alpha = time("postprocess", runs, || {
         pipeline::postprocess(model, size, &output).unwrap()

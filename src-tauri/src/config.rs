@@ -10,6 +10,9 @@ use crate::fs_util::write_atomic;
 pub struct Config {
     pub execution_provider: Option<String>,
     pub output_dir: Option<String>,
+    /// "auto" (default), "full" or "compact". See [`crate::models::effective_precision`].
+    #[serde(default)]
+    pub model_precision: Option<String>,
 }
 
 impl Config {
@@ -17,6 +20,21 @@ impl Config {
         self.execution_provider
             .clone()
             .unwrap_or_else(|| "cpu".to_string())
+    }
+
+    pub fn model_precision(&self) -> &str {
+        self.model_precision
+            .as_deref()
+            .unwrap_or(crate::models::PRECISION_AUTO)
+    }
+
+    /// Precision jobs and downloads use with this config on this machine.
+    pub fn effective_precision(&self) -> crate::models::Precision {
+        crate::models::effective_precision(
+            self.model_precision(),
+            &self.execution_provider(),
+            crate::inference::detected_vram(),
+        )
     }
 }
 
@@ -87,11 +105,20 @@ mod tests {
         let config = Config {
             execution_provider: Some("cuda".to_string()),
             output_dir: Some("/tmp".to_string()),
+            model_precision: Some("compact".to_string()),
         };
         let json = serde_json::to_string(&config).unwrap();
         let parsed: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed.execution_provider(), "cuda");
         assert_eq!(parsed.output_dir, Some("/tmp".to_string()));
+        assert_eq!(parsed.model_precision(), "compact");
+    }
+
+    #[test]
+    fn config_without_precision_is_auto() {
+        let parsed: Config =
+            serde_json::from_str(r#"{"execution_provider":"cuda","output_dir":null}"#).unwrap();
+        assert_eq!(parsed.model_precision(), "auto");
     }
 
     #[test]
@@ -125,6 +152,7 @@ mod tests {
         let config = Config {
             execution_provider: Some("cuda".into()),
             output_dir: Some("/tmp".into()),
+            model_precision: None,
         };
         save_config_to_path(&path, &config).unwrap();
         let loaded = load_config_from_path(&path).unwrap();

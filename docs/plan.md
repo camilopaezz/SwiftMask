@@ -44,6 +44,8 @@ Easy to get wrong if you only skim the code.
 
 **Postprocess:** most models min-max normalize to [0,255] (no second sigmoid — that washed U2Net/ISNet/RMBG). **High (`birefnet-general-lite`)** is sigmoid then min-max (BiRefNet logits). Heavier models get light Gaussian edge feathering (radius 1.0).
 
+**Compact (fp16) models:** a mode may have a second file in `compact_variant` (same id, preprocessing and postprocessing). `model_precision` = auto/full/compact; Auto = fp16 on a GPU EP with ≤4.5 GiB VRAM. fp16 CUDA sessions must use cuDNN's **default** conv algorithm: exhaustive/heuristic search picks fp16 kernels that return NaN on GTX 16xx (Turing without tensor cores), so every mask came out empty. Any GPU output with NaN/Inf reruns on CPU (`invalid-output`). int8 was tried and rejected: slower than fp32 on CPU and CUDA, with visibly worse edges.
+
 **Errors:** wire shape `{ code, message }`. FE owns user-facing copy. GPU OOM retries on CPU for **that job only** — does not change Settings EP.
 
 **MSI versioning:** WiX ProductVersion is numeric only. SemVer pre-releases need `bundle.windows.wix.version` (see [`workflow.md`](workflow.md)).

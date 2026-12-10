@@ -20,7 +20,32 @@ export const INTERNAL_BENCHMARK_MODE: ModelMode = "u2netp";
 /** Runtime model metadata returned by `list_models` (static fields + download state). */
 export type ModelMeta = ModelStaticMeta & {
   downloaded: boolean;
+  /** Mode has a Compact (fp16) file. `precision` says which file is active. */
+  has_compact?: boolean;
 };
+
+/**
+ * Settings choice for model files. Compact (fp16) files are about half the
+ * download and GPU memory. Auto uses them on GPUs with about 4 GB or less.
+ */
+export type ModelPrecisionSetting = "auto" | "full" | "compact";
+
+export const MODEL_PRECISION_SETTINGS: readonly ModelPrecisionSetting[] = [
+  "auto",
+  "full",
+  "compact",
+];
+
+export function parseModelPrecision(
+  value: string | null | undefined,
+): ModelPrecisionSetting {
+  return MODEL_PRECISION_SETTINGS.find((v) => v === value) ?? "auto";
+}
+
+/** User-facing modes currently resolved to their Compact file. */
+export function compactModes(models: readonly ModelMeta[]): ModelMeta[] {
+  return models.filter((m) => isUserFacingModel(m) && m.precision === "fp16");
+}
 
 export function isModelReady(
   model: Pick<ModelMeta, "bundled" | "downloaded">,

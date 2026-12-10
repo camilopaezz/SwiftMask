@@ -1,6 +1,6 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
-import type { ModelMeta } from "./models";
+import type { ModelMeta, ModelPrecisionSetting } from "./models";
 export type ProcessingJob = {
   id: string;
   inputPath: string;
@@ -87,6 +87,8 @@ export type BenchmarkResult = {
 export type Config = {
   execution_provider: string | null;
   output_dir: string | null;
+  /** `"auto"` | `"full"` | `"compact"`; null/missing means auto. */
+  model_precision?: string | null;
 };
 
 export type ModelDownloadPayload = {
@@ -126,6 +128,13 @@ export function invokeRunBenchmark(): Promise<BenchmarkResult> {
 
 export function invokeSetEp(ep: string): Promise<void> {
   return tauriInvoke("set_ep", { ep });
+}
+
+/** Persist the model size setting; refresh `list_models` afterwards. */
+export function invokeSetModelPrecision(
+  precision: ModelPrecisionSetting,
+): Promise<void> {
+  return tauriInvoke("set_model_precision", { precision });
 }
 
 export function invokeGetConfig(): Promise<Config> {

@@ -113,8 +113,32 @@ pub async fn set_ep(app: AppHandle, ep: String) -> Result<(), AppError> {
 }
 
 #[tauri::command]
+pub async fn set_model_precision(app: AppHandle, precision: String) -> Result<(), AppError> {
+    let normalized = precision.to_lowercase();
+    if !matches!(
+        normalized.as_str(),
+        crate::models::PRECISION_AUTO
+            | crate::models::PRECISION_FULL
+            | crate::models::PRECISION_COMPACT
+    ) {
+        return Err(AppError::Config(format!(
+            "unknown model precision: {}",
+            precision
+        )));
+    }
+    let mut config = crate::config::load_config(&app)?;
+    config.model_precision = Some(normalized);
+    crate::config::save_config(&app, &config)?;
+    // Free the other precision's warm sessions and forget its GPU OOMs: an OOM
+    // with fp32 says nothing about whether fp16 fits.
+    crate::inference::invalidate_all_sessions();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn list_models(app: AppHandle) -> Result<Vec<ModelMeta>, AppError> {
-    crate::models::list_models(&app)
+    let precision = crate::config::load_config(&app)?.effective_precision();
+    crate::models::list_models(&app, precision)
 }
 
 #[tauri::command]
@@ -123,7 +147,8 @@ pub async fn download_model(
     state: State<'_, Arc<DownloadState>>,
     model_id: String,
 ) -> Result<(), AppError> {
-    crate::models::download_model(&app, state.inner(), &model_id).await
+    let precision = crate::config::load_config(&app)?.effective_precision();
+    crate::models::download_model(&app, state.inner(), &model_id, precision).await
 }
 
 #[tauri::command]
@@ -159,9 +184,13 @@ pub async fn remove_image_background(
             let app_for_ep = app_handle.clone();
             let app_for_ready = app_handle.clone();
             let app_for_load = app_handle.clone();
+            // Resolved once per job from the configured EP (not the one a
+            // CPU fallback runs on), so a fallback keeps the same file.
+            let precision = crate::config::load_config(&app_handle)?.effective_precision();
             let execution_provider =
                 || Ok(crate::config::load_config(&app_for_ep)?.execution_provider());
             let model_is_ready = |model: &crate::models::ModelEntry| {
+                let model = crate::models::active_variant(&model.id, precision)?;
                 crate::models::model_is_cached(&app_for_ready, model)
             };
             let load_model_bytes = |model: &crate::models::ModelEntry| {
@@ -175,10 +204,11 @@ pub async fn remove_image_background(
                 }
             };
             let run_inference = |model_id: &str, ep: &str, tensor: &Array4<f32>| {
-                let model = crate::models::find_model(model_id)?;
-                crate::inference::with_session(
-                    model_id,
+                let model = crate::models::active_variant(model_id, precision)?;
+                crate::inference::with_session_at(
+                    &model.file,
                     ep,
+                    model.precision,
                     || load_model_bytes(model),
                     |session| crate::inference::run(session, tensor),
                 )

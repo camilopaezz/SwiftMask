@@ -18,6 +18,7 @@ export type ModelStaticMeta = {
   download_url: string;
   sha256: string;
   bundled: boolean;
+  precision: "fp32" | "fp16";
 };
 
 export const MODEL_REGISTRY: readonly ModelStaticMeta[] = [
@@ -34,6 +35,7 @@ export const MODEL_REGISTRY: readonly ModelStaticMeta[] = [
     download_url: "",
     sha256: "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
     bundled: true,
+    precision: "fp32",
   },
   {
     id: "isnet-general-use",
@@ -48,6 +50,7 @@ export const MODEL_REGISTRY: readonly ModelStaticMeta[] = [
     download_url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx",
     sha256: "60920e99c45464f2ba57bee2ad08c919a52bbf852739e96947fbb4358c0d964a",
     bundled: false,
+    precision: "fp32",
   },
   {
     id: "rmbg-1.4",
@@ -62,6 +65,7 @@ export const MODEL_REGISTRY: readonly ModelStaticMeta[] = [
     download_url: "https://huggingface.co/briaai/RMBG-1.4/resolve/main/onnx/model.onnx",
     sha256: "8cafcf770b06757c4eaced21b1a88e57fd2b66de01b8045f35f01535ba742e0f",
     bundled: false,
+    precision: "fp32",
   },
   {
     id: "birefnet-general-lite",
@@ -76,6 +80,7 @@ export const MODEL_REGISTRY: readonly ModelStaticMeta[] = [
     download_url: "https://huggingface.co/studioludens/birefnet-lite-512/resolve/4a3c40c36c94093cc1e724d9ea428b8fa4b57dc7/onnx/model.onnx",
     sha256: "1cb0fb360dadd15af77c639085d77a9df67db0c64315560c3de005f676345ac2",
     bundled: false,
+    precision: "fp32",
   },
   {
     id: "rmbg-2.0",
@@ -90,5 +95,6 @@ export const MODEL_REGISTRY: readonly ModelStaticMeta[] = [
     download_url: "https://github.com/danielgatis/rembg/releases/download/v0.0.0/bria-rmbg-2.0.onnx",
     sha256: "5b486f08200f513f460da46dd701db5fbb47d79b4be4b708a19444bcd4e79958",
     bundled: false,
+    precision: "fp32",
   },
 ];

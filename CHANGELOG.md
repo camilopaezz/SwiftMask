@@ -6,6 +6,19 @@ Version numbers must stay in sync across `package.json`, `src-tauri/Cargo.toml`,
 
 ## [Unreleased]
 
+### Added
+
+- **Compact models** (Settings → Model size: Auto / Full / Compact). High and Balanced+ now come in half-precision (fp16) versions that are about half the download and need about half the GPU memory, with near-identical masks:
+  - High: 192 MB → 98 MB; fits in ~0.75 GiB of GPU memory instead of ~1.5 GiB
+  - Balanced+: 176 MB → 88 MB; ~0.4 GiB instead of ~0.75 GiB
+  - Auto (the default) uses Compact files on GPUs with 4 GB or less, so High runs on the GPU even when the desktop and other apps hold part of a 4 GB card. Measured on a GTX 1650 with ~1.8 GB free: full-precision High ran out of memory, Compact High ran on the GPU in ~0.45 s (CPU: ~3.6 s).
+  - Each size is a separate download; switching back does not delete the other one.
+  - Balanced and Max Quality stay full precision for now (no vetted fp16 file; Max Quality still needs more than 4 GB even in fp16).
+
+### Fixed
+
+- If the GPU returns an invalid result (NaN/infinity) instead of a mask, the job reruns on CPU and says why, instead of saving an empty cut-out.
+
 ## [1.4.0] - 2026-12-04
 
 Faster background removal, GPU acceleration that works in installed Linux builds, and smoother motion. Linux GPU acceleration now needs CUDA 13 and cuDNN 9 (was CUDA 12).
