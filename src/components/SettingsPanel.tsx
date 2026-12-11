@@ -63,6 +63,12 @@ const PRECISION_LABEL_KEYS: Record<ModelPrecisionSetting, string> = {
   compact: "settings.modelSizeCompact",
 };
 
+const PRECISION_TITLE_KEYS: Record<ModelPrecisionSetting, string> = {
+  auto: "settings.modelSizeAutoTitle",
+  full: "settings.modelSizeFullTitle",
+  compact: "settings.modelSizeCompactTitle",
+};
+
 /**
  * Auto precision depends on the execution provider, and each precision has its
  * own files, so the catalog (file, size, downloaded) must be re-read after
@@ -498,23 +504,28 @@ export function SettingsPanel({
               className="settings-seg-btn"
               aria-pressed={modelPrecision === value}
               disabled={epLocked}
-              title={epLocked ? t("settings.modelSizeLockedTitle") : undefined}
+              title={
+                epLocked
+                  ? t("settings.modelSizeLockedTitle")
+                  : t(PRECISION_TITLE_KEYS[value])
+              }
               onClick={() => void handlePrecisionChange(value)}
             >
               {t(PRECISION_LABEL_KEYS[value])}
             </button>
           ))}
         </div>
-        <div className="settings-provider-status">
-          {compactNow.length > 0
-            ? t("settings.modelSizeUsingCompact", {
-                modes: compactNow.map((m) => m.name).join(", "),
-              })
-            : t("settings.modelSizeUsingFull")}
-        </div>
-        <div className="settings-provider-status">
-          {t("settings.modelSizeHint")}
-        </div>
+        {epLocked ? (
+          <div className="settings-provider-status">
+            {t("settings.lockedWhileQueue")}
+          </div>
+        ) : compactNow.length > 0 ? (
+          <div className="settings-provider-status">
+            {t("settings.modelSizeUsingCompact", {
+              modes: compactNow.map((m) => m.name).join(", "),
+            })}
+          </div>
+        ) : null}
       </div>
 
       <div className="settings-field">
