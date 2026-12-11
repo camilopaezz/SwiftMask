@@ -164,6 +164,17 @@ jobs:
             exit 1
           fi
 
+      - name: point Linux bundle files at the debug target dir
+        # tauri.conf.json maps the ONNX Runtime provider libraries from
+        # target/release/; a --debug build puts them in target/debug/.
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          jq '{bundle: {linux: .bundle.linux}}
+              | walk(if type == "string" then sub("^target/release/"; "target/debug/") else . end)' \
+            src-tauri/tauri.conf.json > "$RUNNER_TEMP/tauri.ci-debug.conf.json"
+          cat "$RUNNER_TEMP/tauri.ci-debug.conf.json"
+          echo "TAURI_CI_ARGS=--config $RUNNER_TEMP/tauri.ci-debug.conf.json" >> "$GITHUB_ENV"
+
       - name: build Tauri bundles (debug profile)
         # --debug reuses the dev-profile dependencies built for `cargo test`.
         # Bundling, linuxdeploy and updater signing run the same as in a
@@ -176,7 +187,8 @@ jobs:
           # libonnxruntime_providers_cuda.so links: the build machine has no CUDA,
           # and users' own CUDA 13 install provides them at run time.
           LINUXDEPLOY_EXCLUDED_LIBRARIES: "libcublas.so*;libcublasLt.so*;libcurand.so*;libcudart.so*;libcuda.so*"
-        run: bunx tauri build --debug ${{ matrix.tauri_args }}
+        shell: bash
+        run: bunx tauri build --debug ${{ matrix.tauri_args }} ${TAURI_CI_ARGS:-}
 
       - name: upload installers
         uses: actions/upload-artifact@v7
