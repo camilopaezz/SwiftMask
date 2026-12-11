@@ -21,7 +21,7 @@ import {
   formatModelsUnavailableNotice,
   formatUpdateAvailableNotice,
 } from "./lib/errorCopy";
-import { PREFERRED_DEFAULT_MODE } from "./lib/models";
+import { PREFERRED_DEFAULT_MODE, parseModelPrecision } from "./lib/models";
 import {
   clearQueue,
   enqueueFromDrop,
@@ -130,6 +130,7 @@ function App() {
         settingsStore.setState({
           ep: config.execution_provider,
           outputDir: config.output_dir,
+          modelPrecision: parseModelPrecision(config.model_precision),
         });
         if (
           config.execution_provider &&

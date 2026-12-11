@@ -95,7 +95,8 @@
     "fallback": {
       "title": "Terminado en CPU",
       "body": "La GPU se quedó sin memoria ({{from}} → {{to}}). Cuando un modo se queda sin memoria de GPU, usa la CPU hasta 10 minutos; los demás modos siguen usando la GPU. Vuelve a ejecutar el benchmark en Ajustes para reintentar la GPU antes.",
-      "unavailableBody": "{{from}} no funciona en este equipo, así que se procesó con {{to}}. Ajustes indica qué falta; cuando lo arregles, vuelve a ejecutar el benchmark allí."
+      "unavailableBody": "{{from}} no funciona en este equipo, así que se procesó con {{to}}. Ajustes indica qué falta; cuando lo arregles, vuelve a ejecutar el benchmark allí.",
+      "invalidOutputBody": "{{from}} devolvió una máscara no válida para este modo, así que se procesó con {{to}}. Ese modo usa la CPU hasta 10 minutos. Si se repite, elige Tamaño del modelo: Completo en Ajustes."
     },
     "firstRunGpu": {
       "title": "No se pudo completar la configuración de GPU",
@@ -212,6 +213,15 @@
     "benchmarkLockedTitle": "El benchmark está bloqueado mientras corre la cola",
     "benchmarkTitle": "Mide cada EP disponible y elige el más rápido",
     "lockedWhileQueue": "Bloqueado mientras corre la cola",
+    "modelSize": "Tamaño del modelo",
+    "modelSizeAuto": "Auto",
+    "modelSizeFull": "Completo",
+    "modelSizeCompact": "Compacto",
+    "modelSizeAutoTitle": "Compacto en GPUs de 4 GB o menos, Completo en las demás",
+    "modelSizeFullTitle": "Modelos de precisión completa",
+    "modelSizeCompactTitle": "Cerca de la mitad de descarga y memoria de GPU, máscaras casi idénticas",
+    "modelSizeLockedTitle": "El tamaño del modelo está bloqueado mientras la cola está en marcha",
+    "modelSizeUsingCompact": "Compacto: {{modes}}",
     "outputDirectory": "Carpeta de salida",
     "resetOutputDirAria": "Restablecer carpeta de salida a la misma del origen",
     "resetOutputDirTitle": "Usar la misma carpeta que cada archivo de entrada",

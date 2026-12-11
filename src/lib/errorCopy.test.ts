@@ -68,6 +68,13 @@ describe("formatFallbackNotice", () => {
     expect(copy.body).toMatch(/CUDA isn't working/);
     expect(copy.body).not.toMatch(/out of memory/i);
   });
+
+  it("points to Model size when the GPU returned an invalid mask", () => {
+    const copy = formatFallbackNotice("directml", "cpu", "invalid-output");
+    expect(copy.body).toMatch(/invalid mask/i);
+    expect(copy.body).toMatch(/Model size/);
+    expect(copy.body).not.toMatch(/out of memory/i);
+  });
 });
 
 describe("formatUnavailableEp", () => {

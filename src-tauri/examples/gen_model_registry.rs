@@ -99,6 +99,7 @@ fn render_typescript() -> String {
          \tdownload_url: string;\n\
          \tsha256: string;\n\
          \tbundled: boolean;\n\
+         \tprecision: \"fp32\" | \"fp16\";\n\
          };\n\n",
     );
 
@@ -134,6 +135,10 @@ fn render_typescript() -> String {
         body.push_str(&format!(
             "    bundled: {},\n",
             if m.bundled { "true" } else { "false" }
+        ));
+        body.push_str(&format!(
+            "    precision: {},\n",
+            js_string(m.precision.as_str())
         ));
         body.push_str("  },\n");
     }

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  compactModes,
   INTERNAL_BENCHMARK_MODE,
   isModelReady,
   isProcessableMode,
   isUserFacingModel,
   type ModelMeta,
   PREFERRED_DEFAULT_MODE,
+  parseModelPrecision,
   resolveMode,
 } from "./models";
 import { MODEL_REGISTRY } from "./models.generated";
@@ -92,5 +94,28 @@ describe("resolveMode", () => {
   it("keeps a not-ready user-facing selection as the download target", () => {
     const models = withDownloadState();
     expect(resolveMode("rmbg-2.0", models)).toBe("rmbg-2.0");
+  });
+});
+
+describe("model precision helpers", () => {
+  it("parses saved settings, defaulting to auto", () => {
+    expect(parseModelPrecision("compact")).toBe("compact");
+    expect(parseModelPrecision("full")).toBe("full");
+    expect(parseModelPrecision(null)).toBe("auto");
+    expect(parseModelPrecision("bogus")).toBe("auto");
+  });
+
+  it("lists user-facing modes that resolved to fp16", () => {
+    const models = MODEL_REGISTRY.map((m) => ({
+      ...m,
+      downloaded: false,
+      precision:
+        m.id === "birefnet-general-lite" || m.id === "u2netp"
+          ? ("fp16" as const)
+          : m.precision,
+    }));
+    expect(compactModes(models).map((m) => m.id)).toEqual([
+      "birefnet-general-lite",
+    ]);
   });
 });

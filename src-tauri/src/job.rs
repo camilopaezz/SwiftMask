@@ -41,6 +41,14 @@ pub struct JobDeps<'a> {
 /// [`JobSink::on_fallback`] reasons.
 pub const FALLBACK_OOM: &str = "oom";
 pub const FALLBACK_UNAVAILABLE: &str = "unavailable";
+/// The GPU returned NaN/Inf instead of a mask (seen with fp16 kernels on some
+/// GPUs). Saving that would produce an empty cut-out, so the job reruns on CPU.
+pub const FALLBACK_INVALID_OUTPUT: &str = "invalid-output";
+
+/// False when the model output contains NaN or infinity.
+fn output_is_finite(output: &ArrayD<f32>) -> bool {
+    output.iter().all(|v| v.is_finite())
+}
 
 /// Seam over [`crate::ep_probe`] so tests don't share the process-wide cache.
 pub trait EpAvailability {
@@ -141,13 +149,13 @@ fn run_inner(
     // GPU provider doesn't work on this machine.
     let skip_reason = if ep_is_cpu(&ep) {
         None
-    } else if deps.gpu_oom.contains(&job.model_id, &ep) {
+    } else if let Some(reason) = deps.gpu_oom.reason(&job.model_id, &ep) {
         log::info!(
-            "'{}' ran out of memory on '{ep}' earlier; running on {}",
+            "'{}' failed on '{ep}' earlier ({reason}); running on {}",
             job.model_id,
             crate::inference::EP_CPU
         );
-        Some(FALLBACK_OOM)
+        Some(reason)
     } else if let Err(u) = deps.eps.status(&ep) {
         log::info!(
             "'{ep}' is unavailable ({}); running on {}",
@@ -166,9 +174,20 @@ fn run_inner(
         let reason = match skip_reason {
             Some(reason) => reason,
             None => match (deps.run_inference)(&job.model_id, &ep, &tensor) {
-                Ok(output) => {
+                Ok(output) if ep_is_cpu(&ep) || output_is_finite(&output) => {
                     stages.push(timer_infer.finish());
                     break 'infer output;
+                }
+                Ok(_) => {
+                    stages.push(timer_infer.finish());
+                    deps.gpu_oom
+                        .mark_reason(&job.model_id, &ep, FALLBACK_INVALID_OUTPUT);
+                    log::warn!(
+                        "'{}' returned NaN/Inf on '{ep}'; retrying on {}",
+                        job.model_id,
+                        crate::inference::EP_CPU
+                    );
+                    FALLBACK_INVALID_OUTPUT
                 }
                 Err(e) if ep_is_cpu(&ep) => return Err(e),
                 Err(e) if crate::inference::is_likely_oom(&e) => {
@@ -906,6 +925,58 @@ mod tests {
         let stages: Vec<_> = timings.stages.iter().map(|t| t.stage.as_str()).collect();
         assert!(!stages.contains(&"inferring"), "skipped GPU has no timing");
         assert!(stages.contains(&"inferring-cpu"));
+        assert!(output.exists());
+    }
+
+    #[test]
+    fn non_finite_gpu_output_reruns_on_cpu_and_is_remembered() {
+        let state = ProcessingState::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (job, output) = make_u2netp_job(&dir);
+        let recorder = Recorder::new();
+        let gpu_calls = Mutex::new(0usize);
+        let memo = crate::inference::GpuOomMemo::new();
+
+        let run_inference = |model_id: &str, ep: &str, tensor: &Array4<f32>| {
+            if ep.eq_ignore_ascii_case("directml") {
+                // What a broken fp16 kernel returns: a mask-shaped tensor of NaN.
+                *gpu_calls.lock().unwrap() += 1;
+                return Ok(ArrayD::from_elem(vec![1, 1, 320, 320], f32::NAN));
+            }
+            let _lock = crate::inference::lock_session_cache_for_test();
+            let model = crate::models::find_model(model_id)?;
+            crate::inference::with_session(
+                model_id,
+                ep,
+                || load_u2netp(model),
+                |session| crate::inference::run(session, tensor),
+            )
+        };
+        let deps = JobDeps {
+            sink: &recorder,
+            execution_provider: &ep_directml,
+            model_is_ready: &ready_true,
+            run_inference: &run_inference,
+            gpu_oom: &memo,
+            eps: &AllUsable,
+        };
+
+        run(&job, &state, &deps).expect("CPU rerun should succeed");
+        std::fs::remove_file(&output).unwrap();
+        run(&job, &state, &deps).expect("second job goes straight to CPU");
+
+        assert_eq!(*gpu_calls.lock().unwrap(), 1, "GPU must not be retried");
+        assert_eq!(
+            memo.reason("u2netp", "directml"),
+            Some(FALLBACK_INVALID_OUTPUT)
+        );
+        let fallbacks = recorder.fallbacks.lock().unwrap().clone();
+        assert_eq!(fallbacks.len(), 2);
+        assert!(fallbacks
+            .iter()
+            .all(|(reason, from, to)| reason == FALLBACK_INVALID_OUTPUT
+                && from == "directml"
+                && to == "cpu"));
         assert!(output.exists());
     }
 

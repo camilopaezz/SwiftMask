@@ -10,15 +10,22 @@ import {
   formatUpdateInstallFailedCopy,
   formatUpToDateCopy,
 } from "../lib/errorCopy";
+import {
+  compactModes,
+  MODEL_PRECISION_SETTINGS,
+  type ModelPrecisionSetting,
+} from "../lib/models";
 import { showAppErrorNotice, showAppNotice } from "../lib/showAppErrorNotice";
 import {
   invokeClearOutputDir,
   invokeDetectGpu,
   invokeGetConfig,
   invokeGetRuntimeInfo,
+  invokeListModels,
   invokePickOutputDir,
   invokeRunBenchmark,
   invokeSetEp,
+  invokeSetModelPrecision,
 } from "../lib/tauri";
 import { isTheme, type Theme } from "../lib/theme";
 import {
@@ -27,7 +34,7 @@ import {
   classifyUpdaterError,
   installUpdateAndRelaunch,
 } from "../lib/updater";
-import { useSettingsStore } from "../stores/settingsStore";
+import { settingsStore, useSettingsStore } from "../stores/settingsStore";
 import { stageLabel } from "./ProgressBar";
 
 export type SettingsPanelProps = {
@@ -49,6 +56,31 @@ type UpdateUiStatus =
   | "downloading"
   | "error"
   | "restarting";
+
+const PRECISION_LABEL_KEYS: Record<ModelPrecisionSetting, string> = {
+  auto: "settings.modelSizeAuto",
+  full: "settings.modelSizeFull",
+  compact: "settings.modelSizeCompact",
+};
+
+const PRECISION_TITLE_KEYS: Record<ModelPrecisionSetting, string> = {
+  auto: "settings.modelSizeAutoTitle",
+  full: "settings.modelSizeFullTitle",
+  compact: "settings.modelSizeCompactTitle",
+};
+
+/**
+ * Auto precision depends on the execution provider, and each precision has its
+ * own files, so the catalog (file, size, downloaded) must be re-read after
+ * either changes.
+ */
+async function refreshModelCatalog(): Promise<void> {
+  try {
+    settingsStore.getState().applyModels(await invokeListModels());
+  } catch (err) {
+    console.error("list_models refresh failed", err);
+  }
+}
 
 const THEME_OPTIONS: { value: Theme; labelKey: string }[] = [
   { value: "system", labelKey: "settings.themeSystem" },
@@ -77,12 +109,15 @@ export function SettingsPanel({
   const { t } = useTranslation();
   const {
     ep,
+    modelPrecision,
+    models,
     outputDir,
     theme,
     gpuInfo,
     runtimeInfo,
     lastJobTimings,
     setEp: setEpInStore,
+    setModelPrecision,
     setOutputDir,
     setTheme,
     setGpuInfo,
@@ -126,11 +161,26 @@ export function SettingsPanel({
     try {
       await invokeSetEp(value);
       setEpInStore(value);
+      await refreshModelCatalog();
     } catch (err) {
       console.error("set_ep failed", err);
       showAppErrorNotice(err);
     }
   };
+
+  const handlePrecisionChange = async (value: ModelPrecisionSetting) => {
+    if (epLocked || value === modelPrecision) return;
+    try {
+      await invokeSetModelPrecision(value);
+      setModelPrecision(value);
+      await refreshModelCatalog();
+    } catch (err) {
+      console.error("set_model_precision failed", err);
+      showAppErrorNotice(err);
+    }
+  };
+
+  const compactNow = compactModes(models);
 
   const handlePickOutputDir = async () => {
     try {
@@ -162,6 +212,7 @@ export function SettingsPanel({
       setGpuInfo(result.gpu);
       const config = await invokeGetConfig();
       setEpInStore(config.execution_provider);
+      await refreshModelCatalog();
     } catch (err) {
       console.error("benchmark failed", err);
       showAppErrorNotice(err);
@@ -432,6 +483,49 @@ export function SettingsPanel({
               {formatUnavailableEp(unavailable.ep, unavailable.kind)}
             </div>
           ))}
+      </div>
+
+      <div className="settings-field">
+        <div className="settings-field-label">{t("settings.modelSize")}</div>
+        <div
+          className="settings-seg"
+          style={{
+            ["--seg-count" as string]: String(MODEL_PRECISION_SETTINGS.length),
+            ["--seg-index" as string]: String(
+              Math.max(0, MODEL_PRECISION_SETTINGS.indexOf(modelPrecision)),
+            ),
+          }}
+        >
+          <span className="settings-seg-indicator" aria-hidden />
+          {MODEL_PRECISION_SETTINGS.map((value) => (
+            <button
+              key={value}
+              type="button"
+              className="settings-seg-btn"
+              aria-pressed={modelPrecision === value}
+              disabled={epLocked}
+              title={
+                epLocked
+                  ? t("settings.modelSizeLockedTitle")
+                  : t(PRECISION_TITLE_KEYS[value])
+              }
+              onClick={() => void handlePrecisionChange(value)}
+            >
+              {t(PRECISION_LABEL_KEYS[value])}
+            </button>
+          ))}
+        </div>
+        {epLocked ? (
+          <div className="settings-provider-status">
+            {t("settings.lockedWhileQueue")}
+          </div>
+        ) : compactNow.length > 0 ? (
+          <div className="settings-provider-status">
+            {t("settings.modelSizeUsingCompact", {
+              modes: compactNow.map((m) => m.name).join(", "),
+            })}
+          </div>
+        ) : null}
       </div>
 
       <div className="settings-field">

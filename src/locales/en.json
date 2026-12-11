@@ -95,7 +95,8 @@
     "fallback": {
       "title": "Finished on CPU",
       "body": "GPU ran out of memory ({{from}} → {{to}}). After a mode runs out of GPU memory, it uses CPU for up to 10 minutes; other modes still use your GPU. Re-run the benchmark in Settings to retry the GPU sooner.",
-      "unavailableBody": "{{from}} isn't working on this computer, so this ran on {{to}}. Settings shows what's missing; re-run the benchmark there once it's fixed."
+      "unavailableBody": "{{from}} isn't working on this computer, so this ran on {{to}}. Settings shows what's missing; re-run the benchmark there once it's fixed.",
+      "invalidOutputBody": "{{from}} returned an invalid mask for this mode, so it ran on {{to}}. That mode uses CPU for up to 10 minutes. If it keeps happening, set Model size to Full in Settings."
     },
     "firstRunGpu": {
       "title": "Couldn't finish GPU setup",
@@ -212,6 +213,15 @@
     "benchmarkLockedTitle": "Benchmark is locked while the queue is running",
     "benchmarkTitle": "Time each available EP and select the fastest",
     "lockedWhileQueue": "Locked while the queue is running",
+    "modelSize": "Model size",
+    "modelSizeAuto": "Auto",
+    "modelSizeFull": "Full",
+    "modelSizeCompact": "Compact",
+    "modelSizeAutoTitle": "Compact on GPUs with 4 GB or less, Full otherwise",
+    "modelSizeFullTitle": "Full-precision models",
+    "modelSizeCompactTitle": "About half the download and GPU memory, near-identical masks",
+    "modelSizeLockedTitle": "Model size is locked while the queue is running",
+    "modelSizeUsingCompact": "Compact: {{modes}}",
     "outputDirectory": "Output directory",
     "resetOutputDirAria": "Reset output directory to same as input",
     "resetOutputDirTitle": "Use same folder as each input file",

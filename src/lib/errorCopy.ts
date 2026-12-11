@@ -64,7 +64,8 @@ export type FallbackInfo = { from_ep: string; to_ep: string; reason?: string };
 
 /**
  * Sticky notice when a job fell back to CPU and still completed: the GPU ran
- * out of memory (`oom`), or the GPU provider doesn't work here (`unavailable`).
+ * out of memory (`oom`), the GPU provider doesn't work here (`unavailable`), or
+ * the GPU returned NaN/Inf instead of a mask (`invalid-output`).
  */
 export function formatFallbackNotice(
   fromEp: string,
@@ -76,7 +77,9 @@ export function formatFallbackNotice(
   const bodyKey =
     reason === "unavailable"
       ? "errors.fallback.unavailableBody"
-      : "errors.fallback.body";
+      : reason === "invalid-output"
+        ? "errors.fallback.invalidOutputBody"
+        : "errors.fallback.body";
   return {
     title: i18n.t("errors.fallback.title"),
     body: i18n.t(bodyKey, { from, to }),
