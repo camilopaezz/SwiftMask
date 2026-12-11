@@ -151,8 +151,11 @@ jobs:
         run: cargo test --locked
 
       - name: check model registry is generated from Rust
-        # Reuses the dev-profile build from `cargo test`.
-        run: bun run gen:models:check
+        # Same as `bun run gen:models:check`, but runs the example binary that
+        # `cargo test` already built. A second cargo call would rebuild the app
+        # crate, because ort-sys's build script re-runs on every invocation.
+        shell: bash
+        run: src-tauri/target/debug/examples/gen_model_registry --check
 
       - name: require updater signing secrets
         shell: bash
