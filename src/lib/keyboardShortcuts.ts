@@ -44,21 +44,11 @@ export function resolveShortcutAction(
 ): ShortcutKey | null {
   if (!ctx.enabled) return null;
 
-  switch (key) {
-    case "open":
-    case "openFolder":
-      return ctx.isBusy ? null : key;
-    case "paste":
-      // The paste workflow reports single-image busy state itself; queues may
-      // always accept appended clipboard images while processing.
-      return key;
-    case "process":
-      return ctx.isBusy || !ctx.hasImage ? null : "process";
-    case "cancel":
-      return ctx.isProcessing ? "cancel" : null;
-    default:
-      return null;
-  }
+  // Paste handles a busy single image itself and can append to a live queue.
+  if (key === "paste") return key;
+  if (key === "cancel") return ctx.isProcessing ? key : null;
+  if (ctx.isBusy || (key === "process" && !ctx.hasImage)) return null;
+  return key;
 }
 
 export type ShortcutFlags = {

@@ -3,11 +3,7 @@ import { imageStore } from "../stores/imageStore";
 import { queueStore } from "../stores/queueStore";
 import { uiStore } from "../stores/uiStore";
 import { makeItem } from "../test/fixtures";
-import {
-  type PasteDeps,
-  pasteImages,
-  resetPasteInFlightForTests,
-} from "./pasteImages";
+import { type PasteDeps, pasteImages } from "./pasteImages";
 import { forceQueueIdle } from "./queueRunner";
 
 describe("pasteImages", () => {
@@ -17,7 +13,6 @@ describe("pasteImages", () => {
 
   beforeEach(() => {
     forceQueueIdle();
-    resetPasteInFlightForTests();
     imageStore.setState(imageStore.getInitialState());
     queueStore.getState().clearAll();
     uiStore.getState().dismissNotice();

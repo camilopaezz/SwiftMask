@@ -58,7 +58,3 @@ export async function pasteImages(
     pasteInFlight = false;
   }
 }
-
-export function resetPasteInFlightForTests(): void {
-  pasteInFlight = false;
-}

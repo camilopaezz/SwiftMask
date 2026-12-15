@@ -1,9 +1,7 @@
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "bmp"]);
-
-export const IMAGE_PICKER_EXTENSIONS = [...IMAGE_EXTENSIONS];
+export const IMAGE_PICKER_EXTENSIONS = ["png", "jpg", "jpeg", "webp", "bmp"];
 
 export function isImageFile(path: string): boolean {
   const dot = path.lastIndexOf(".");
   if (dot < 0) return false;
-  return IMAGE_EXTENSIONS.has(path.slice(dot + 1).toLowerCase());
+  return IMAGE_PICKER_EXTENSIONS.includes(path.slice(dot + 1).toLowerCase());
 }

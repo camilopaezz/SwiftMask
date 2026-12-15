@@ -38,6 +38,11 @@ import { disarmWatchAutoRun, getWatchAutoRunGate } from "./watchAutoRun";
 
 export const QUEUE_ENQUEUE_CONFIRM_THRESHOLD = 200;
 
+// Live queues can still accept images or confirm leaving the session.
+function singleImageBusy() {
+  return isProcessBusy() && !isQueueRunActive();
+}
+
 function existingPathSet(): Set<string> {
   return new Set(
     queueStore.getState().items.map((i) => normalizePathKey(i.inputPath)),
@@ -165,8 +170,7 @@ async function confirmExit(
   const q = queueStore.getState();
   if (!q.active || q.items.length === 0) return true;
   const key = queueHasWork() ? "Live" : "Idle";
-  const ok = await askConfirm(i18n.t(`queue.${action}${key}`));
-  if (!ok) return false;
+  if (!(await askConfirm(i18n.t(`queue.${action}${key}`)))) return false;
   await endQueueSession();
   return true;
 }
@@ -183,7 +187,7 @@ export async function openFolderAsQueue(
     askConfirm: ask,
   },
 ): Promise<"enqueued" | "empty" | "cancelled" | "busy" | "failed"> {
-  if (isProcessBusy() && !isQueueRunActive()) return "busy";
+  if (singleImageBusy()) return "busy";
 
   const listImages = deps.listImages ?? invokeListFolderImages;
 
@@ -211,13 +215,11 @@ export async function openFolderAsQueue(
   if (!(await confirmBatch(images.length, deps))) return "cancelled";
 
   // Path only — create `{folder}-nobg/` when Process actually starts (queueRunner).
-  const outputDir = deriveFolderOutputDir(folderPath);
-
   imageStore.getState().clear();
   const source: QueueSource = {
     kind: "folder",
     path: folderPath,
-    outputDir,
+    outputDir: deriveFolderOutputDir(folderPath),
     watch: false,
   };
   const items = makeItems(images, settings, source);
@@ -247,7 +249,7 @@ export async function enqueueFromDrop(
     fromWatch?: boolean;
   } = { askConfirm: ask },
 ): Promise<EnqueueDropResult> {
-  if (isProcessBusy() && !isQueueRunActive()) return "busy";
+  if (singleImageBusy()) return "busy";
 
   const pathIsDir = deps.pathIsDir ?? invokePathIsDir;
 
@@ -307,8 +309,7 @@ export async function loadSingleImage(
   settings: ProcessSettings,
   deps: QueueDialogs = { askConfirm: ask },
 ): Promise<boolean> {
-  // Classic single-image process busy gate only (queue run may still confirm leave).
-  if (isProcessBusy() && !isQueueRunActive()) return false;
+  if (singleImageBusy()) return false;
   if (!isImageFile(path)) return false;
 
   if (
@@ -335,10 +336,7 @@ export async function setFolderWatch(enabled: boolean): Promise<void> {
   const source = queueStore.getState().source;
   if (source?.kind !== "folder") return;
 
-  if (!enabled) {
-    await stopFolderWatch();
-    return;
-  }
+  if (!enabled) return stopFolderWatch();
 
   // Enabling watch does not arm auto-run — first Process still required.
   try {
@@ -350,9 +348,7 @@ export async function setFolderWatch(enabled: boolean): Promise<void> {
   }
   if (!unsubReady) {
     try {
-      unsubReady = await listenFolderReady((payload) => {
-        void onFolderReady(payload.path);
-      });
+      unsubReady = await listenFolderReady(({ path }) => onFolderReady(path));
     } catch (err) {
       console.error("listen folder:ready failed", err);
       await stopFolderWatch();
@@ -371,10 +367,7 @@ async function stopFolderWatch(): Promise<void> {
   }
   unsubReady?.();
   unsubReady = null;
-  const source = queueStore.getState().source;
-  if (source?.kind === "folder" && source.watch) {
-    queueStore.getState().setWatch(false);
-  }
+  queueStore.getState().setWatch(false);
   // Closing/clearing the watch session resets the Process gate.
   disarmWatchAutoRun();
 }

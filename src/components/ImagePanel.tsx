@@ -1,9 +1,9 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useUiLocked } from "../lib/busy";
 import {
   cancelProcess,
   isCancelPending,
+  isProcessBusy,
   startProcess,
 } from "../lib/currentImage";
 import { formatError } from "../lib/errorCopy";
@@ -24,7 +24,8 @@ import { ProgressBar, stageLabel } from "./ProgressBar";
 
 export function ImagePanel() {
   const { t } = useTranslation();
-  const current = useImageStore((state) => state.current);
+  const image = useImageStore();
+  const { current, starting } = image;
   const queueActive = useQueueStore((state) => state.active);
   const queueItems = useQueueStore((state) => state.items);
   const queueRunning = useQueueStore((state) => state.running);
@@ -33,9 +34,8 @@ export function ImagePanel() {
   const modalBlocksShortcuts = useUiStore(
     (state) => state.modalBlocksShortcuts,
   );
-  const starting = useImageStore((state) => state.starting);
-  const cancelPending = useImageStore(isCancelPending);
-  const busy = useUiLocked();
+  const cancelPending = isCancelPending(image);
+  const busy = isProcessBusy(image) || queueRunning;
   const [cancelling, setCancelling] = useState(false);
   const cancellingRef = useRef(false);
 

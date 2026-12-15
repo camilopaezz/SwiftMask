@@ -241,7 +241,8 @@ export const useQueueStore = create<QueueState & QueueActions>((set, get) => ({
 
   setWatch: (watch) =>
     set((state) => {
-      if (state.source?.kind !== "folder") return state;
+      if (state.source?.kind !== "folder" || state.source.watch === watch)
+        return state;
       return {
         source: { ...state.source, watch },
       };

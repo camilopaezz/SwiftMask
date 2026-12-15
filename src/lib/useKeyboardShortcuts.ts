@@ -69,12 +69,11 @@ export function useKeyboardShortcuts(options: ShortcutFlags) {
       if (!enabled || event.repeat) return;
 
       const queue = queueStore.getState();
-      const queueActive = queue.active;
+      const { active, items, selectedId } = queue;
 
-      if (queueActive) {
+      if (active) {
         if (event.key === "Delete" || event.key === "Backspace") {
-          const id = queue.selectedId;
-          const item = queue.items.find((i) => i.id === id);
+          const item = items.find((i) => i.id === selectedId);
           if (item && item.status !== "processing") {
             event.preventDefault();
             queue.remove(item.id);
@@ -96,38 +95,25 @@ export function useKeyboardShortcuts(options: ShortcutFlags) {
 
       if (key === "paste" && isEditableTarget(event.target)) return;
 
-      const current = imageStore.getState().current;
-      const ctx = {
+      const { current } = imageStore.getState();
+      const running = isQueueRunActive();
+      const action = resolveShortcutAction(key, {
         enabled,
-        isProcessing: current?.status === "processing" || isQueueRunActive(),
-        hasImage: !!current || (queueActive && queue.items.length > 0),
+        isProcessing: current?.status === "processing" || running,
+        hasImage: !!current || (active && items.length > 0),
         isBusy: isUiLocked(),
-      };
-
-      const action = resolveShortcutAction(key, ctx);
+      });
       if (!action) return;
 
       event.preventDefault();
-
-      switch (action) {
-        case "open":
-          void openImageFile();
-          break;
-        case "openFolder":
-          void pickAndOpenFolder();
-          break;
-        case "paste":
-          void pasteImages();
-          break;
-        case "process":
-          void (queueActive ? startQueueProcess() : startProcess());
-          break;
-        case "cancel":
-          void (queueActive && isQueueRunActive()
-            ? cancelQueueProcess()
-            : cancelProcess());
-          break;
-      }
+      const commands = {
+        open: openImageFile,
+        openFolder: pickAndOpenFolder,
+        paste: pasteImages,
+        process: active ? startQueueProcess : startProcess,
+        cancel: active && running ? cancelQueueProcess : cancelProcess,
+      };
+      void commands[action]();
     };
 
     window.addEventListener("keydown", onKeyDown);
