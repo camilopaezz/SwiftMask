@@ -31,14 +31,23 @@ export function baseName(path: string): string {
   return path.slice(lastSeparator(path) + 1);
 }
 
-/** Resolve an item's output folder across settings, clipboard, and folder queues. */
-export function resolveOutputDir(
-  configuredDir: string | null,
-  clipboardDefaultDir?: string | null,
-  folderQueueDir?: string | null,
-): string | null {
-  if (clipboardDefaultDir) return configuredDir ?? clipboardDefaultDir;
-  return folderQueueDir ?? configuredDir;
+export type ProcessSettings = { mode: string; outputDir: string | null };
+
+export function imageOutput(
+  {
+    inputPath,
+    defaultOutputDir,
+  }: { inputPath: string; defaultOutputDir?: string | null },
+  { outputDir: configured, mode }: ProcessSettings,
+  folderDir?: string | null,
+) {
+  const outputDir = defaultOutputDir
+    ? (configured ?? defaultOutputDir)
+    : (folderDir ?? configured);
+  return {
+    outputDir,
+    outputPath: deriveOutputPath(inputPath, outputDir, mode),
+  };
 }
 
 /** Sibling `{folderName}-nobg` next to the opened folder. */

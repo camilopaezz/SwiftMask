@@ -1,14 +1,9 @@
 import i18n from "../i18n";
-
 import { queueStore } from "../stores/queueStore";
 import { settingsStore } from "../stores/settingsStore";
-import {
-  isProcessBusy,
-  type ProcessSettings,
-  setCurrentImage,
-} from "./currentImage";
-
+import { isProcessBusy, setCurrentImage } from "./currentImage";
 import { isImageFile } from "./imageExt";
+import type { ProcessSettings } from "./path";
 import { enqueueClipboardImages } from "./queue";
 import { showAppErrorNotice, showAppNotice } from "./showAppErrorNotice";
 import { type ClipboardImages, invokeImportClipboardImages } from "./tauri";

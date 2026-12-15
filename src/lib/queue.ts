@@ -8,18 +8,14 @@ import {
   queueStore,
 } from "../stores/queueStore";
 import { settingsStore } from "../stores/settingsStore";
-import {
-  isProcessBusy,
-  type ProcessSettings,
-  setCurrentImage,
-} from "./currentImage";
+import { isProcessBusy, setCurrentImage } from "./currentImage";
 import { isImageFile } from "./imageExt";
 import {
   baseName,
   deriveFolderOutputDir,
-  deriveOutputPath,
+  imageOutput,
   normalizePathKey,
-  resolveOutputDir,
+  type ProcessSettings,
 } from "./path";
 import {
   cancelQueueProcess,
@@ -65,15 +61,15 @@ function makeItems(
   source: QueueSource | null,
   opts?: ImageOptions,
 ): QueueItem[] {
-  const outDir = resolveOutputDir(
-    settings.outputDir,
-    opts?.defaultOutputDir,
-    source?.kind === "folder" ? source.outputDir : null,
-  );
+  const folderDir = source?.kind === "folder" ? source.outputDir : null;
   return paths.map((inputPath) => ({
     id: crypto.randomUUID(),
     inputPath,
-    outputPath: deriveOutputPath(inputPath, outDir, settings.mode),
+    outputPath: imageOutput(
+      { inputPath, defaultOutputDir: opts?.defaultOutputDir },
+      settings,
+      folderDir,
+    ).outputPath,
     ...pendingState,
     ...(opts?.fromWatch ? { fromWatch: true } : {}),
     ...(opts?.defaultOutputDir
@@ -229,14 +225,12 @@ export async function openFolderAsQueue(
   return "enqueued";
 }
 
-export async function pickAndOpenFolder(
-  settings: ProcessSettings,
-): Promise<boolean> {
+export async function pickAndOpenFolder() {
+  const settings = settingsStore.getState();
   try {
     const path = await invokePickFolder();
     if (!path) return false;
-    const result = await openFolderAsQueue(path, settings);
-    return result === "enqueued";
+    return (await openFolderAsQueue(path, settings)) === "enqueued";
   } catch (err) {
     console.error("pick folder failed", err);
     showInfo(i18n.t("queue.couldNotOpenFolder"), String(err));

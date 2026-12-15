@@ -1,10 +1,6 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import i18n from "../i18n";
-import {
-  type ImageItem,
-  type ImageState,
-  imageStore,
-} from "../stores/imageStore";
+import { type ImageState, imageStore } from "../stores/imageStore";
 import { settingsStore } from "../stores/settingsStore";
 import { type FallbackInfo, formatFallbackNotice } from "./errorCopy";
 import { showFinishNotice } from "./finishNotice";
@@ -15,7 +11,7 @@ import {
   parseAppError,
   parseInferenceError,
 } from "./parseAppError";
-import { deriveOutputPath, resolveOutputDir } from "./path";
+import { imageOutput, type ProcessSettings } from "./path";
 import { showAppNotice } from "./showAppErrorNotice";
 import {
   type InferenceDonePayload,
@@ -28,8 +24,6 @@ import {
   listenInference,
   type ProcessingJob,
 } from "./tauri";
-
-export type ProcessSettings = { mode: string; outputDir: string | null };
 
 export type StartProcessDeps = {
   exists: (path: string) => Promise<boolean>;
@@ -70,17 +64,6 @@ export function isProcessBusy(state = imageStore.getState()) {
   );
 }
 
-function imageOutputPath(
-  item: Pick<ImageItem, "inputPath" | "defaultOutputDir">,
-  settings: ProcessSettings,
-) {
-  return deriveOutputPath(
-    item.inputPath,
-    resolveOutputDir(settings.outputDir, item.defaultOutputDir),
-    settings.mode,
-  );
-}
-
 const readyState = {
   status: "ready",
   progress: 0,
@@ -96,27 +79,22 @@ export function setCurrentImage(
   imageStore.getState().set({
     id: crypto.randomUUID(),
     inputPath,
-    outputPath: imageOutputPath({ inputPath, defaultOutputDir }, settings),
+    outputPath: imageOutput({ inputPath, defaultOutputDir }, settings)
+      .outputPath,
     ...readyState,
     ...(defaultOutputDir ? { defaultOutputDir } : {}),
   });
 }
 
 export function syncOutputPath(settings: ProcessSettings): void {
-  const current = imageStore.getState().current;
+  const { current, patch } = imageStore.getState();
   if (!current || isProcessBusy()) return;
-  const outputPath = imageOutputPath(current, settings);
+  const { outputPath } = imageOutput(current, settings);
   if (outputPath === current.outputPath) return;
-
-  // If mode/output dir change after a successful run, the derived path is not
-  // the last result file — drop "done" so compare / Show in folder do not lie.
-  imageStore
-    .getState()
-    .patch(
-      current.status === "done"
-        ? { ...readyState, outputPath }
-        : { outputPath },
-    );
+  // A previous result no longer belongs to the new output path.
+  patch(
+    current.status === "done" ? { ...readyState, outputPath } : { outputPath },
+  );
 }
 
 export async function startProcess(
@@ -134,31 +112,18 @@ export async function startProcess(
 
   try {
     const settings = deps.getSettings();
-    const outputPath = imageOutputPath(current, settings);
+    const { outputDir, outputPath } = imageOutput(current, settings);
 
     const proceed = await shouldProceedWithOverwrite(
       outputPath,
       deps.exists,
       deps.ask,
     );
-    if (!proceed) return "skipped";
+    if (!proceed || imageStore.getState().current !== current) return "skipped";
 
-    // Re-validate after await: drop/clear/second start must not drive a stale job.
-    const latest = imageStore.getState().current;
-    if (!latest || latest.id !== current.id) return "skipped";
-    if (latest.status === "processing") return "already-processing";
-
-    const outputDir = resolveOutputDir(
-      settings.outputDir,
-      latest.defaultOutputDir,
-    );
-    const finalOutputPath = deriveOutputPath(
-      latest.inputPath,
-      outputDir,
-      settings.mode,
-    );
-    if (latest.defaultOutputDir && outputDir) {
+    if (current.defaultOutputDir && outputDir) {
       await (deps.ensureDir ?? invokeEnsureDir)(outputDir);
+      if (imageStore.getState().current !== current) return "skipped";
     }
 
     // Per-run id so late events from a cancelled attempt cannot match a re-run.
@@ -170,14 +135,14 @@ export async function startProcess(
       progress: 0,
       stage: "starting",
       error: null,
-      outputPath: finalOutputPath,
+      outputPath,
     });
 
     try {
       await deps.removeBackground({
         id: runId,
-        inputPath: latest.inputPath,
-        outputPath: finalOutputPath,
+        inputPath: current.inputPath,
+        outputPath,
         modelId: settings.mode,
       });
       return "started";

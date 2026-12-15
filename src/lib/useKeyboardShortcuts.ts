@@ -111,10 +111,10 @@ export function useKeyboardShortcuts(options: ShortcutFlags) {
 
       switch (action) {
         case "open":
-          void openImageFile(settingsStore.getState());
+          void openImageFile();
           break;
         case "openFolder":
-          void pickAndOpenFolder(settingsStore.getState());
+          void pickAndOpenFolder();
           break;
         case "paste":
           void pasteImages();

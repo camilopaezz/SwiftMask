@@ -271,6 +271,17 @@ describe("currentImage", () => {
       expect(isProcessBusy()).toBe(false);
     });
 
+    it("skips a replaced clipboard image after creating its output folder", async () => {
+      imageStore.getState().set(makeReadyItem({ defaultOutputDir: "/out" }));
+      const replacement = makeReadyItem({ id: "new" });
+      const deps = makeDeps({
+        ensureDir: async () => imageStore.getState().set(replacement),
+      });
+      expect(await startProcess(deps)).toBe("skipped");
+      expect(deps.removeBackground).not.toHaveBeenCalled();
+      expect(imageStore.getState().current).toBe(replacement);
+    });
+
     it("second startProcess during overwrite returns already-processing", async () => {
       imageStore.getState().set(makeReadyItem({ id: "solo" }));
       const { deps, ask, removeBackground, resolveAsk } = delayedOverwrite();

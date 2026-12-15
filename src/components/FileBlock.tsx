@@ -10,19 +10,16 @@ import {
 } from "../lib/queue";
 import { useImageStore } from "../stores/imageStore";
 import { fileNameFromPath, useQueueStore } from "../stores/queueStore";
-import { useSettingsStore } from "../stores/settingsStore";
 
 export function FileBlock() {
   const { t } = useTranslation();
-  const current = useImageStore((state) => state.current);
+  const inputPath = useImageStore((state) => state.current?.inputPath);
   const queueActive = useQueueStore((state) => state.active);
-  const queueItems = useQueueStore((state) => state.items);
+  const count = useQueueStore((state) => state.items.length);
   const source = useQueueStore((state) => state.source);
-  const mode = useSettingsStore((state) => state.mode);
-  const outputDir = useSettingsStore((state) => state.outputDir);
   const busy = useUiLocked();
 
-  const empty = !queueActive && !current;
+  const empty = !queueActive && !inputPath;
   const folder = queueActive && source?.kind === "folder" ? source : null;
   const watchOn = folder?.watch ?? false;
   const watchDisabled = busy && !watchOn;
@@ -35,12 +32,12 @@ export function FileBlock() {
     titleAttr = `${folder.path} → ${folder.outputDir}`;
     subtitle = t(watchOn ? "fileBlock.watching" : "fileBlock.folderSession");
   } else if (queueActive) {
-    title = t("fileBlock.imagesInQueue", { count: queueItems.length });
+    title = t("fileBlock.imagesInQueue", { count });
     titleAttr = title;
     subtitle = t("fileBlock.dropMore");
-  } else if (current) {
-    title = fileNameFromPath(current.inputPath);
-    titleAttr = current.inputPath;
+  } else if (inputPath) {
+    title = fileNameFromPath(inputPath);
+    titleAttr = inputPath;
     subtitle = t("fileBlock.singleImage");
   }
 
@@ -71,7 +68,7 @@ export function FileBlock() {
             <span className="watch-toggle-label">{t("fileBlock.watch")}</span>
           </label>
         )}
-        {!queueActive && current && (
+        {!queueActive && inputPath && (
           <button
             type="button"
             className="file-block-remove btn-ghost"
@@ -90,7 +87,7 @@ export function FileBlock() {
           type="button"
           className={empty ? "btn-primary" : undefined}
           title={t("fileBlock.selectImageTitle")}
-          onClick={() => void openImageFile({ mode, outputDir })}
+          onClick={openImageFile}
           disabled={busy}
         >
           {t("fileBlock.selectImage")}
@@ -98,7 +95,7 @@ export function FileBlock() {
         <button
           type="button"
           title={t("fileBlock.openFolderTitle")}
-          onClick={() => void pickAndOpenFolder({ mode, outputDir })}
+          onClick={pickAndOpenFolder}
           disabled={busy}
         >
           {t("fileBlock.openFolder")}

@@ -4,7 +4,6 @@ import { settingsStore } from "../stores/settingsStore";
 import {
   type CancelDeps,
   isProcessBusy,
-  type ProcessSettings,
   prodStartProcessDeps,
   requestCancel,
   type StartProcessDeps,
@@ -23,7 +22,7 @@ import {
   parseAppError,
   parseInferenceError,
 } from "./parseAppError";
-import { deriveOutputPath, resolveOutputDir } from "./path";
+import { imageOutput, type ProcessSettings } from "./path";
 import { showAppNotice } from "./showAppErrorNotice";
 import {
   invokeCancelInference,
@@ -76,14 +75,11 @@ export function forceQueueIdle(): void {
   queueStore.getState().setRunning(false);
 }
 
-function itemOutputDir(
-  item: QueueItem,
-  settings: ProcessSettings,
-): string | null {
-  const source = queueStore.getState().source;
-  return resolveOutputDir(
-    settings.outputDir,
-    item.defaultOutputDir,
+function queueOutput(item: QueueItem, settings: ProcessSettings) {
+  const { source } = queueStore.getState();
+  return imageOutput(
+    item,
+    settings,
     source?.kind === "folder" ? source.outputDir : null,
   );
 }
@@ -92,11 +88,7 @@ function refreshOutputPaths(settings: ProcessSettings) {
   const original = queueStore.getState().items;
   const items = original.map((item) => {
     if (item.status !== "pending" && item.status !== "failed") return item;
-    const outputPath = deriveOutputPath(
-      item.inputPath,
-      itemOutputDir(item, settings),
-      settings.mode,
-    );
+    const { outputPath } = queueOutput(item, settings);
     return outputPath === item.outputPath ? item : { ...item, outputPath };
   });
   if (items.some((item, i) => item !== original[i]))
@@ -197,7 +189,7 @@ export async function startQueueProcess(
       if (!next) break;
 
       const liveSettings = deps.getSettings();
-      const outputDir = itemOutputDir(next, liveSettings);
+      const { outputDir, outputPath } = queueOutput(next, liveSettings);
       // Pixel items may be appended after the run's initial directory check.
       if (next.defaultOutputDir && outputDir && !ensuredDirs.has(outputDir)) {
         try {
@@ -214,11 +206,6 @@ export async function startQueueProcess(
           continue;
         }
       }
-      const outputPath = deriveOutputPath(
-        next.inputPath,
-        outputDir,
-        liveSettings.mode,
-      );
 
       // Mid-run appends follow the same overwrite choice as the initial rows.
       const skip =
