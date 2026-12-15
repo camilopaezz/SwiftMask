@@ -1,23 +1,10 @@
 import i18n from "../i18n";
 import { epLabel } from "./epLabel";
-import { ERROR_CODES } from "./parseAppError";
 
 export type ErrorCopy = {
   title: string;
   body?: string;
 };
-
-/** FE-owned primary copy for stable error codes (wire `message` stays technical). */
-function catalogErrorCopy(code: string): ErrorCopy | undefined {
-  const titleKey = `errors.${code}.title`;
-  if (!i18n.exists(titleKey)) return undefined;
-  const copy: ErrorCopy = { title: i18n.t(titleKey) };
-  const bodyKey = `errors.${code}.body`;
-  if (i18n.exists(bodyKey)) {
-    copy.body = i18n.t(bodyKey);
-  }
-  return copy;
-}
 
 /** Strip internal Display prefixes and collapse whitespace for unmapped fallbacks. */
 export function sanitizeTechnicalMessage(message: string): string {
@@ -38,25 +25,21 @@ export function sanitizeTechnicalMessage(message: string): string {
  * message so the user still sees something useful.
  */
 export function formatError(code: string, message: string): ErrorCopy {
-  if (code === ERROR_CODES.cancelled) {
-    return { title: i18n.t("errors.cancelled.title") };
+  const titleKey = `errors.${code}.title`;
+  if (!i18n.exists(titleKey)) {
+    return {
+      title:
+        sanitizeTechnicalMessage(message) || i18n.t("errors.unknown.title"),
+    };
   }
-  const entry = catalogErrorCopy(code);
-  if (entry) {
-    // Catalog `unknown` keeps the generic title but surfaces sanitized detail.
-    if (code === ERROR_CODES.unknown) {
-      const sanitized = sanitizeTechnicalMessage(message);
-      return {
-        title: entry.title,
-        body: sanitized && sanitized !== entry.title ? sanitized : entry.body,
-      };
-    }
-    return { title: entry.title, body: entry.body };
-  }
-  const sanitized = sanitizeTechnicalMessage(message);
-  return {
-    title: sanitized || i18n.t("errors.unknown.title"),
-  };
+  const title = i18n.t(titleKey);
+  if (code === "cancelled") return { title };
+
+  // Only the generic error includes technical detail alongside the catalog title.
+  const detail = code === "unknown" ? sanitizeTechnicalMessage(message) : "";
+  if (detail && detail !== title) return { title, body: detail };
+  const bodyKey = `errors.${code}.body`;
+  return { title, body: i18n.exists(bodyKey) ? i18n.t(bodyKey) : undefined };
 }
 
 /** GPU→CPU fallback, as sent in the `inference:fallback` event. */
@@ -66,20 +49,18 @@ export type FallbackInfo = { from_ep: string; to_ep: string; reason?: string };
  * Sticky notice when a job fell back to CPU and still completed: the GPU ran
  * out of memory (`oom`), or the GPU provider doesn't work here (`unavailable`).
  */
-export function formatFallbackNotice(
-  fromEp: string,
-  toEp: string,
-  reason?: string,
-): ErrorCopy {
-  const from = epLabel(fromEp);
-  const to = epLabel(toEp);
+export function formatFallbackNotice({
+  from_ep,
+  to_ep,
+  reason,
+}: FallbackInfo): ErrorCopy {
   const bodyKey =
     reason === "unavailable"
       ? "errors.fallback.unavailableBody"
       : "errors.fallback.body";
   return {
     title: i18n.t("errors.fallback.title"),
-    body: i18n.t(bodyKey, { from, to }),
+    body: i18n.t(bodyKey, { from: epLabel(from_ep), to: epLabel(to_ep) }),
   };
 }
 

@@ -20,8 +20,8 @@ import {
 } from "./overwrite";
 import {
   type AppErrorPayload,
-  ERROR_CODES,
   parseAppError,
+  parseInferenceError,
 } from "./parseAppError";
 import { deriveOutputPath, resolveOutputDir } from "./path";
 import { showAppNotice } from "./showAppErrorNotice";
@@ -250,10 +250,7 @@ export async function startQueueProcess(
         },
         error(payload) {
           if (job?.id !== payload.id || activeRun !== run) return;
-          job.error =
-            payload.message === "cancelled"
-              ? { code: ERROR_CODES.cancelled, message: payload.message }
-              : parseAppError(payload);
+          job.error = parseInferenceError(payload);
         },
       });
       if (cancelled()) break;
@@ -290,7 +287,7 @@ export async function startQueueProcess(
         await new Promise((resolve) => setTimeout(resolve, 30));
 
       if (activeRun !== run) break;
-      if (cancelled() || job.error?.code === ERROR_CODES.cancelled) {
+      if (cancelled() || job.error?.code === "cancelled") {
         queueStore.getState().resetToPending(next.id);
         try {
           await deps.cancelInference(jobId);

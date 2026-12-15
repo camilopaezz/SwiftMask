@@ -34,16 +34,9 @@ export function ModeSelector() {
 
   // Turbo stays in the backend registry for EP benchmark only.
   const visibleModels = models.filter(isUserFacingModel);
-  const selected =
-    visibleModels.find((m) => m.id === mode) ?? visibleModels[0] ?? null;
-  const selectedReady = selected ? isModelReady(selected) : false;
-  const selectedLicense = selected
-    ? isNonCommercialModel(selected)
-      ? { text: t("modeSelector.nonCommercial"), nc: true }
-      : { text: t("modeSelector.commercialOk"), nc: false }
-    : null;
-
   const activeIndex = visibleModels.findIndex((m) => m.id === mode);
+  const selected = visibleModels[Math.max(0, activeIndex)];
+  const nonCommercial = selected && isNonCommercialModel(selected);
   const downloadErrorLive = !download.downloading && download.downloadError;
   const downloadError = usePresentValue(downloadErrorLive);
   const error = downloadError.value;
@@ -80,7 +73,7 @@ export function ModeSelector() {
         {visibleModels.map((model) => {
           const active = mode === model.id;
           const available = isModelReady(model);
-          const short = MODE_SEG_LABEL[model.id as ModelMode] ?? model.name;
+          const short = MODE_SEG_LABEL[model.id] ?? model.name;
           return (
             <label
               key={model.id}
@@ -130,16 +123,16 @@ export function ModeSelector() {
             <div className="mode-detail-row">
               <span>{t("modeSelector.license")}</span>
               <span
-                className={
-                  selectedLicense?.nc
-                    ? "mode-detail-license is-nc"
-                    : "mode-detail-license"
-                }
+                className={`mode-detail-license${nonCommercial ? " is-nc" : ""}`}
               >
-                {selectedLicense?.text}
+                {t(
+                  nonCommercial
+                    ? "modeSelector.nonCommercial"
+                    : "modeSelector.commercialOk",
+                )}
               </span>
             </div>
-            {!selectedReady && (
+            {!isModelReady(selected) && (
               <button
                 type="button"
                 className="mode-detail-download"
@@ -161,16 +154,17 @@ export function ModeSelector() {
         />
       )}
 
-      {download.downloadPresence.rendered && download.displayModel && (
-        <DownloadModal
-          open={download.downloadPresence.open}
-          modelName={download.displayModel.name}
-          progress={download.downloadProgress}
-          stage={download.downloadStage}
-          cancelling={download.cancelling}
-          onCancel={download.handleCancel}
-        />
-      )}
+      {download.downloadPresence.rendered &&
+        download.downloadPresence.value && (
+          <DownloadModal
+            open={download.downloadPresence.open}
+            modelName={download.downloadPresence.value.name}
+            progress={download.downloadProgress}
+            stage={download.downloadStage}
+            cancelling={download.cancelling}
+            onCancel={download.handleCancel}
+          />
+        )}
 
       {downloadError.rendered && error && copy && (
         <Collapse open={downloadError.open} hidden={!downloadErrorLive}>

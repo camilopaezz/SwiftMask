@@ -17,62 +17,35 @@ export function useReducedMotion() {
   );
 }
 
-type AnimatedPresence = {
-  /** Keep the element mounted while exit animations play. */
-  rendered: boolean;
-  /** Drives enter/exit CSS classes (`is-open`). */
-  open: boolean;
-};
+type AnimatedPresence = { rendered: boolean; open: boolean };
 
-/**
- * Mount immediately on show; delay unmount until exit transitions finish.
- * Sets `open` on the next frame so enter keyframes/transitions can run.
- * Something already visible on first render starts open, with no enter
- * animation.
- *
- * Exit always schedules an unmount timer when `visible` is false — do not gate
- * that timer on impure setState updater side effects (React may defer updaters,
- * which left the download modal stuck on "Verifying" after success).
- */
+/** Mount before entering, stay mounted during exit. Initial content starts open. */
 export function useAnimatedPresence(
   visible: boolean,
   duration = ANIMATION_DURATION_MS,
 ): AnimatedPresence {
-  const motionDuration = useReducedMotion() ? 0 : duration;
-  const [state, setState] = useState<AnimatedPresence>(() => ({
-    rendered: visible,
-    open: visible,
-  }));
+  const delay = useReducedMotion() ? 0 : duration;
+  const [phase, setPhase] = useState<"hidden" | "mounted" | "open">(
+    visible ? "open" : "hidden",
+  );
 
   useEffect(() => {
     if (visible) {
-      // Already open (visible on first render): keep it, or it would collapse
-      // for a frame and replay the enter animation.
-      setState((prev) => (prev.open ? prev : { rendered: true, open: false }));
-      let raf2 = 0;
-      const raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => {
-          setState({ rendered: true, open: true });
-        });
+      setPhase((previous) => (previous === "open" ? previous : "mounted"));
+      // Paint the initial style before applying the transition target.
+      let frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => setPhase("open"));
       });
-      return () => {
-        cancelAnimationFrame(raf1);
-        cancelAnimationFrame(raf2);
-      };
+      return () => cancelAnimationFrame(frame);
     }
 
-    // Begin exit: drop `open` so CSS can fade out, then unmount after duration.
-    setState((prev) =>
-      prev.rendered || prev.open ? { rendered: true, open: false } : prev,
-    );
-
-    const timer = window.setTimeout(() => {
-      setState({ rendered: false, open: false });
-    }, motionDuration);
+    setPhase((previous) => (previous === "hidden" ? previous : "mounted"));
+    // Schedule outside the state updater, which React can defer or replay.
+    const timer = window.setTimeout(() => setPhase("hidden"), delay);
     return () => window.clearTimeout(timer);
-  }, [visible, motionDuration]);
+  }, [visible, delay]);
 
-  return state;
+  return { rendered: phase !== "hidden", open: phase === "open" };
 }
 
 type PresentValue<T> = AnimatedPresence & {

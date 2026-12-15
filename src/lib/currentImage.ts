@@ -12,8 +12,8 @@ import { isProcessableMode } from "./models";
 import { shouldProceedWithOverwrite } from "./overwrite";
 import {
   type AppErrorPayload,
-  ERROR_CODES,
   parseAppError,
+  parseInferenceError,
 } from "./parseAppError";
 import { deriveOutputPath, resolveOutputDir } from "./path";
 import { showAppNotice } from "./showAppErrorNotice";
@@ -273,13 +273,12 @@ export function applyError(payload: {
   message: string;
 }): void {
   if (!acceptsEvent(payload.id)) return;
-  const parsed = parseAppError(payload);
-  finishWithError(parsed, parsed.message === "cancelled");
+  finishWithError(parseInferenceError(payload));
 }
 
-function finishWithError(error: AppErrorPayload, cancelled = false) {
+function finishWithError(error: AppErrorPayload) {
   const { current, patch } = imageStore.getState();
-  const stopped = error.code === ERROR_CODES.cancelled || cancelled;
+  const stopped = error.code === "cancelled";
   patch({
     status: stopped ? "cancelled" : "error",
     stage: null,
@@ -301,12 +300,7 @@ export function applyFallback(payload: InferenceFallbackPayload): void {
 }
 
 export function showFallback(payload: InferenceFallbackPayload): FallbackInfo {
-  const copy = formatFallbackNotice(
-    payload.from_ep,
-    payload.to_ep,
-    payload.reason,
-  );
-  showAppNotice(copy, "warning", "inference_fallback");
+  showAppNotice(formatFallbackNotice(payload), "warning", "inference_fallback");
   return payload;
 }
 

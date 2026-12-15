@@ -1,27 +1,6 @@
-/** Stable product error codes (must match backend `error::code`). */
-export const ERROR_CODES = {
-  cancelled: "cancelled",
-  busy: "busy",
-  download_busy: "download_busy",
-  network: "network",
-  disk_full: "disk_full",
-  model_corrupt: "model_corrupt",
-  model_not_ready: "model_not_ready",
-  model_unknown: "model_unknown",
-  oom: "oom",
-  gpu: "gpu",
-  image_unreadable: "image_unreadable",
-  output_failed: "output_failed",
-  config: "config",
-  dialog: "dialog",
-  inference_failed: "inference_failed",
-  unknown: "unknown",
-} as const;
-
-export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES] | string;
-
+/** Native commands emit stable codes. Plugins may supply additional ones. */
 export type AppErrorPayload = {
-  code: ErrorCode;
+  code: string;
   message: string;
 };
 
@@ -43,7 +22,7 @@ function fromCodeMessage(
  */
 export function parseAppError(err: unknown): AppErrorPayload {
   if (err == null) {
-    return { code: ERROR_CODES.unknown, message: "unknown error" };
+    return { code: "unknown", message: "unknown error" };
   }
 
   if (err instanceof Error) err = err.message;
@@ -60,7 +39,7 @@ export function parseAppError(err: unknown): AppErrorPayload {
     if (typeof err.message === "string") return parseAppError(err.message);
   }
 
-  return { code: ERROR_CODES.unknown, message: String(err) };
+  return { code: "unknown", message: String(err) };
 }
 
 function tryParseJsonObject(text: string): AppErrorPayload | null {
@@ -79,24 +58,31 @@ function tryParseJsonObject(text: string): AppErrorPayload | null {
 function classifyLegacyString(message: string): AppErrorPayload {
   const msg = message.trim();
   if (msg === "cancelled" || msg.endsWith(": cancelled")) {
-    return { code: ERROR_CODES.cancelled, message: "cancelled" };
+    return { code: "cancelled", message: "cancelled" };
   }
   const lower = msg.toLowerCase();
   if (lower.includes("already processing")) {
-    return { code: ERROR_CODES.busy, message: msg };
+    return { code: "busy", message: msg };
   }
   if (lower.includes("download already in progress")) {
-    return { code: ERROR_CODES.download_busy, message: msg };
+    return { code: "download_busy", message: msg };
   }
   if (lower.includes("sha-256 mismatch")) {
-    return { code: ERROR_CODES.model_corrupt, message: msg };
+    return { code: "model_corrupt", message: msg };
   }
   if (lower.includes("out of memory") || lower.includes("bad_alloc")) {
-    return { code: ERROR_CODES.oom, message: msg };
+    return { code: "oom", message: msg };
   }
-  return { code: ERROR_CODES.unknown, message: msg || "unknown error" };
+  return { code: "unknown", message: msg || "unknown error" };
 }
 
-export function isCancelledError(err: unknown): boolean {
-  return parseAppError(err).code === ERROR_CODES.cancelled;
+/** Older inference events identify cancellation only in their message. */
+export function parseInferenceError(payload: {
+  message: string;
+  code?: string;
+}): AppErrorPayload {
+  const error = parseAppError(payload);
+  return error.message === "cancelled"
+    ? { code: "cancelled", message: error.message }
+    : error;
 }

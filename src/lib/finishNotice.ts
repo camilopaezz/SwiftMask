@@ -14,9 +14,7 @@ export function showFinishNotice(
 ): void {
   // Prefer the GPU→CPU warning over a generic finish banner when any job fell back.
   const counts = { succeeded, failed };
-  const copy = fallback
-    ? formatFallbackNotice(fallback.from_ep, fallback.to_ep, fallback.reason)
-    : null;
+  const copy = fallback ? formatFallbackNotice(fallback) : null;
   const title = copy?.title ?? i18n.t("finish.finishedWithCounts", counts);
   const body = copy
     ? `${copy.body} ${i18n.t("finish.fallbackSuffix", counts)}`
