@@ -4,12 +4,11 @@ import {
   disarmWatchAutoRun,
   getWatchAutoRunGate,
   pauseWatchAutoRun,
-  resetWatchAutoRunForTests,
 } from "./watchAutoRun";
 
 describe("watchAutoRun", () => {
   it("starts idle, arms, pauses only from armed, and disarms", () => {
-    resetWatchAutoRunForTests();
+    disarmWatchAutoRun();
     expect(getWatchAutoRunGate()).toBe("idle");
     pauseWatchAutoRun();
     expect(getWatchAutoRunGate()).toBe("idle");

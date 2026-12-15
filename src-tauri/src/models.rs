@@ -85,7 +85,8 @@ impl ModelMeta {
     }
 }
 
-fn registry() -> &'static [ModelEntry] {
+/// Static model registry (no download state). Used by inference and codegen.
+pub fn static_registry() -> &'static [ModelEntry] {
     static REGISTRY: LazyLock<Vec<ModelEntry>> = LazyLock::new(|| {
         vec![
             ModelEntry {
@@ -173,11 +174,6 @@ fn registry() -> &'static [ModelEntry] {
     REGISTRY.as_slice()
 }
 
-/// Static model registry (no download state). Used by inference and codegen.
-pub fn static_registry() -> &'static [ModelEntry] {
-    registry()
-}
-
 pub fn find_model(model_id: &str) -> Result<&'static ModelEntry, AppError> {
     static_registry()
         .iter()
@@ -261,46 +257,26 @@ fn partial_path_for(file_path: &Path) -> PathBuf {
 /// progress resets (retry), or download completes. Avoids flooding the webview
 /// IPC (especially WebView2 on Windows) with tens of thousands of events.
 fn should_emit_progress(last_stage: &str, last_pct: f32, stage: &str, pct: f32) -> bool {
-    if stage != last_stage {
-        return true;
-    }
-    // New attempt restarts at a lower pct — must not stay frozen at the old value.
-    if pct < last_pct {
-        return true;
-    }
-    if pct >= 100.0 && last_pct < 100.0 {
-        return true;
-    }
-    pct.floor() > last_pct.floor()
+    // Retries reset the percentage. Reaching 100 also crosses a whole percent.
+    stage != last_stage || pct < last_pct || pct.floor() > last_pct.floor()
 }
 
 /// Move a verified partial into the final cache path.
 /// Retries briefly: on Windows, AV/indexer can hold the destination after a prior write.
 async fn finalize_model_file(partial_path: &Path, file_path: &Path) -> Result<(), AppError> {
-    const ATTEMPTS: u32 = 5;
-    let mut last_err: Option<std::io::Error> = None;
-    for attempt in 0..ATTEMPTS {
+    let finalize = || {
         if file_path.exists() {
-            if let Err(e) = std::fs::remove_file(file_path) {
-                last_err = Some(e);
-                tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt + 1))).await;
-                continue;
-            }
+            std::fs::remove_file(file_path)?;
         }
-        match std::fs::rename(partial_path, file_path) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                last_err = Some(e);
-                tokio::time::sleep(Duration::from_millis(50 * u64::from(attempt + 1))).await;
-            }
+        std::fs::rename(partial_path, file_path)
+    };
+    for delay_ms in [50, 100, 150, 200] {
+        if finalize().is_ok() {
+            return Ok(());
         }
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
     }
-    Err(AppError::Model(format!(
-        "finalize download failed: {}",
-        last_err
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "unknown".into())
-    )))
+    finalize().map_err(|e| AppError::Model(format!("finalize download failed: {e}")))
 }
 
 pub async fn download_model(
@@ -330,14 +306,14 @@ pub async fn download_model(
         if !should_emit_progress(&last_stage, last_pct, stage, pct) {
             return;
         }
-        last_stage = stage.to_string();
+        stage.clone_into(&mut last_stage);
         last_pct = pct;
         let _ = app.emit(
             MODEL_DOWNLOAD,
             ModelDownloadPayload {
-                model_id: model_id.to_string(),
+                model_id,
                 pct,
-                stage: stage.into(),
+                stage,
             },
         );
     };
@@ -383,123 +359,81 @@ where
         .map_err(|e| AppError::Model(e.to_string()))?;
 
     let partial_path = partial_path_for(file_path);
-    let mut last_err: Option<AppError> = None;
-    for attempt in 0..3 {
-        if let Some(ds) = cancel {
-            ds.check_cancel()?;
-        }
-
-        // Reuse a verified partial left by a prior finalize failure (Windows AV
-        // lock) instead of discarding SHA-passed bytes and re-downloading.
-        if is_nonempty_file(&partial_path) {
+    let mut attempt = 0;
+    loop {
+        check_cancel(cancel)?;
+        // A failed rename (e.g. Windows AV lock) may leave a complete file.
+        let reuse = if is_nonempty_file(&partial_path) {
             match verify_model_file(model, &partial_path, &mut on_progress, cancel).await {
-                Ok(()) => {
-                    if let Some(ds) = cancel {
-                        ds.check_cancel()?;
-                    }
-                    match finalize_model_file(&partial_path, file_path).await {
-                        Ok(()) => return Ok(()),
-                        Err(e) => {
-                            log::warn!(
-                                "download attempt {} for {} finalize failed: {}",
-                                attempt + 1,
-                                model.id,
-                                e
-                            );
-                            last_err = Some(e);
-                            if attempt < 2 {
-                                if let Some(ds) = cancel {
-                                    ds.check_cancel()?;
-                                }
-                                tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
-                                continue;
-                            }
-                            let _ = std::fs::remove_file(&partial_path);
-                            break;
-                        }
-                    }
-                }
-                Err(e) => {
-                    if is_cancelled(&e) {
-                        return Err(e);
-                    }
+                Ok(()) => true,
+                Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+                Err(_) => {
                     let _ = std::fs::remove_file(&partial_path);
+                    false
                 }
             }
-        }
+        } else {
+            false
+        };
 
-        match try_download(&client, model, &partial_path, &mut on_progress, cancel).await {
-            Ok(()) => match verify_model_file(model, &partial_path, &mut on_progress, cancel).await
-            {
-                Ok(()) => {
-                    if let Some(ds) = cancel {
-                        ds.check_cancel()?;
-                    }
-                    match finalize_model_file(&partial_path, file_path).await {
-                        Ok(()) => return Ok(()),
-                        Err(e) => {
-                            // Keep partial so the next attempt can finalize without
-                            // re-fetching (handled at loop top).
-                            log::warn!(
-                                "download attempt {} for {} finalize failed: {}",
-                                attempt + 1,
-                                model.id,
-                                e
-                            );
-                            last_err = Some(e);
+        let verified = if reuse {
+            Ok(())
+        } else {
+            async {
+                try_download(&client, model, &partial_path, &mut on_progress, cancel).await?;
+                verify_model_file(model, &partial_path, &mut on_progress, cancel).await
+            }
+            .await
+        };
+
+        let err = match verified {
+            Ok(()) => {
+                check_cancel(cancel)?;
+                match finalize_model_file(&partial_path, file_path).await {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        // Keep verified bytes for retry unless reuse itself was exhausted.
+                        if reuse && attempt == 2 {
+                            let _ = std::fs::remove_file(&partial_path);
                         }
+                        err
                     }
                 }
-                Err(e) => {
-                    if is_cancelled(&e) {
-                        return Err(e);
-                    }
-                    let _ = std::fs::remove_file(&partial_path);
-                    log::warn!(
-                        "download attempt {} for {} failed verification: {}",
-                        attempt + 1,
-                        model.id,
-                        e
-                    );
-                    last_err = Some(e);
-                }
-            },
-            Err(e) => {
-                if is_cancelled(&e) {
-                    return Err(e);
-                }
+            }
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
+            Err(err) => {
                 let _ = std::fs::remove_file(&partial_path);
-                log::warn!(
-                    "download attempt {} for {} failed: {}",
-                    attempt + 1,
-                    model.id,
-                    e
-                );
-                last_err = Some(e);
+                err
             }
+        };
+        log::warn!(
+            "download attempt {} for {} failed: {err}",
+            attempt + 1,
+            model.id
+        );
+        if attempt == 2 {
+            return Err(err);
         }
-        if attempt < 2 {
-            if let Some(ds) = cancel {
-                ds.check_cancel()?;
-            }
-            tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
-        }
+        check_cancel(cancel)?;
+        tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
+        attempt += 1;
     }
-    Err(last_err.unwrap_or_else(|| AppError::Model(format!("download failed for {}", model.id))))
+}
+
+fn check_cancel(cancel: Option<&DownloadState>) -> Result<(), AppError> {
+    cancel.map_or(Ok(()), DownloadState::check_cancel)
 }
 
 async fn verify_model_file<F>(
     model: &ModelEntry,
-    file_path: &PathBuf,
+    file_path: &Path,
     on_progress: &mut F,
     cancel: Option<&DownloadState>,
 ) -> Result<(), AppError>
 where
     F: FnMut(&str, f32) + Send,
 {
-    if let Some(ds) = cancel {
-        ds.check_cancel()?;
-    }
+    check_cancel(cancel)?;
 
     // Reject empty/truncated files early (common after a killed Windows download).
     let meta =
@@ -514,7 +448,7 @@ where
     // Stage switch only — keep pct at 100 so the bar does not flash empty
     // while hashing (can take a second on large models / Windows AV).
     on_progress("verify", 100.0);
-    let path = file_path.clone();
+    let path = file_path.to_owned();
     let computed = tokio::task::spawn_blocking(move || sha256_file(&path))
         .await
         .map_err(|e| AppError::Model(format!("verify task failed: {}", e)))??;
@@ -531,16 +465,14 @@ where
 async fn try_download<F>(
     client: &reqwest::Client,
     model: &ModelEntry,
-    file_path: &PathBuf,
+    file_path: &Path,
     on_progress: &mut F,
     cancel: Option<&DownloadState>,
 ) -> Result<(), AppError>
 where
     F: FnMut(&str, f32) + Send,
 {
-    if let Some(ds) = cancel {
-        ds.check_cancel()?;
-    }
+    check_cancel(cancel)?;
 
     let response = client
         .get(&model.download_url)
@@ -572,9 +504,7 @@ where
     on_progress("download", 0.0);
 
     while let Some(chunk) = stream.next().await {
-        if let Some(ds) = cancel {
-            ds.check_cancel()?;
-        }
+        check_cancel(cancel)?;
         let chunk = chunk.map_err(|e| crate::error::network_error(format!("stream error: {e}")))?;
         file.write_all(&chunk)
             .await
@@ -625,9 +555,13 @@ mod tests {
     use super::*;
 
     fn compute_sha256(data: &[u8]) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(data);
-        hex::encode(hasher.finalize())
+        hex::encode(Sha256::digest(data))
+    }
+
+    enum Response {
+        Normal,
+        WithoutLength,
+        Slow,
     }
 
     /// Tiny HTTP fixture for download tests.
@@ -635,7 +569,10 @@ mod tests {
     /// Reads the full request headers before writing a response (required for
     /// reliable behavior with hyper/reqwest on Windows) and serves multiple
     /// connections so production download retries still hit a live peer.
-    async fn spawn_local_server(body: Vec<u8>) -> (tokio::task::AbortHandle, u16) {
+    async fn spawn_local_server(
+        body: Vec<u8>,
+        response: Response,
+    ) -> (tokio::task::AbortHandle, u16) {
         use tokio::io::AsyncWriteExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -649,14 +586,24 @@ mod tests {
                 if read_http_headers(&mut stream).await.is_err() {
                     continue;
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
-                    body.len()
+                let length = match response {
+                    Response::WithoutLength => String::new(),
+                    _ => format!("Content-Length: {}\r\n", body.len()),
+                };
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\n{length}Content-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
                 );
-                if stream.write_all(response.as_bytes()).await.is_err() {
+                if stream.write_all(headers.as_bytes()).await.is_err() {
                     continue;
                 }
-                if stream.write_all(&body).await.is_err() {
+                if matches!(response, Response::Slow) {
+                    for byte in &body {
+                        if stream.write_all(&[*byte]).await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                } else if stream.write_all(&body).await.is_err() {
                     continue;
                 }
                 let _ = stream.flush().await;
@@ -695,10 +642,12 @@ mod tests {
 
     #[test]
     fn registry_has_five_models() {
-        assert_eq!(registry().len(), 5);
-        assert!(registry().iter().any(|m| m.id == "u2netp"));
-        assert!(registry().iter().any(|m| m.id == "birefnet-general-lite"));
-        let ids: Vec<&str> = registry().iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(static_registry().len(), 5);
+        assert!(static_registry().iter().any(|m| m.id == "u2netp"));
+        assert!(static_registry()
+            .iter()
+            .any(|m| m.id == "birefnet-general-lite"));
+        let ids: Vec<&str> = static_registry().iter().map(|m| m.id.as_str()).collect();
         assert_eq!(
             ids,
             vec![
@@ -851,140 +800,59 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn download_to_file_fetches_and_verifies_sha256() {
-        let data = b"hello swiftmask";
-        let expected_hash = compute_sha256(data);
-        let (handle, port) = spawn_local_server(data.to_vec()).await;
-        let model = ModelEntry {
-            id: "test".into(),
-            name: "Test".into(),
-            file: "test.bin".into(),
-            size_bytes: data.len() as u64,
-            input_size: 0,
-            mean: vec![],
-            std: vec![],
-            license: "".into(),
-            source: "".into(),
-            download_url: format!("http://127.0.0.1:{}/test.bin", port),
-            sha256: expected_hash.clone(),
-            bundled: false,
-            postprocess: PostprocessKind::MinMax,
-        };
+    async fn assert_verified_download(data: &[u8], response: Response) {
+        let (handle, port) = spawn_local_server(data.to_vec(), response).await;
+        let model = test_model_for_url(port, data, compute_sha256(data));
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test.bin");
-        let mut progress_values = vec![];
-        let mut stages = vec![];
+        let mut progress = vec![];
+        let mut verified = false;
         download_to_file(
             &model,
             &path,
-            |stage, pct| {
-                stages.push(stage.to_string());
-                progress_values.push(pct);
+            |stage, pct| match stage {
+                "download" => progress.push(pct),
+                "verify" => verified = true,
+                _ => {}
             },
             None,
         )
         .await
         .unwrap();
-        assert!(path.exists());
         assert!(!partial_path_for(&path).exists());
-        assert_eq!(sha256_file(&path).unwrap(), expected_hash);
-        assert!(progress_values.iter().any(|&p| p > 0.0));
-        assert!(stages.iter().any(|s| s == "download"));
-        assert!(stages.iter().any(|s| s == "verify"));
+        assert_eq!(sha256_file(&path).unwrap(), model.sha256);
+        assert!(
+            progress.iter().any(|&p| p > 0.0 && p < 100.0),
+            "missing intermediate progress: {progress:?}"
+        );
+        assert!(verified);
         handle.abort();
     }
 
     #[tokio::test]
-    async fn download_to_file_uses_size_bytes_when_content_length_missing() {
-        // Server omits Content-Length (chunked-style); progress must still advance
-        // via model.size_bytes so the UI does not stay at an empty 0% bar.
-        use tokio::io::AsyncWriteExt;
+    async fn download_to_file_fetches_and_verifies_sha256() {
+        assert_verified_download(b"hello swiftmask", Response::Normal).await;
+    }
 
-        let data = b"hello swiftmask without content-length";
-        let expected_hash = compute_sha256(data);
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = tokio::spawn(async move {
-            for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept().await else {
-                    break;
-                };
-                if read_http_headers(&mut stream).await.is_err() {
-                    continue;
-                }
-                let response =
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n"
-                        .to_string();
-                if stream.write_all(response.as_bytes()).await.is_err() {
-                    continue;
-                }
-                if stream.write_all(data).await.is_err() {
-                    continue;
-                }
-                let _ = stream.flush().await;
-                let _ = stream.shutdown().await;
-            }
-        });
-        let model = ModelEntry {
-            id: "test".into(),
-            name: "Test".into(),
-            file: "test.bin".into(),
-            size_bytes: data.len() as u64,
-            input_size: 0,
-            mean: vec![],
-            std: vec![],
-            license: "".into(),
-            source: "".into(),
-            download_url: format!("http://127.0.0.1:{}/test.bin", port),
-            sha256: expected_hash.clone(),
-            bundled: false,
-            postprocess: PostprocessKind::MinMax,
-        };
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("test.bin");
-        let mut progress_values = vec![];
-        let mut stages = vec![];
-        download_to_file(
-            &model,
-            &path,
-            |stage, pct| {
-                stages.push(stage.to_string());
-                progress_values.push(pct);
-            },
-            None,
+    #[tokio::test]
+    async fn download_to_file_uses_size_bytes_when_content_length_missing() {
+        // Progress must still advance via model.size_bytes.
+        assert_verified_download(
+            b"hello swiftmask without content-length",
+            Response::WithoutLength,
         )
-        .await
-        .unwrap();
-        assert!(path.exists());
-        assert_eq!(sha256_file(&path).unwrap(), expected_hash);
-        assert!(
-            progress_values.iter().any(|&p| p > 0.0 && p < 100.0),
-            "expected mid-download progress using size_bytes fallback, got {progress_values:?}"
-        );
-        assert!(stages.iter().any(|s| s == "verify"));
-        handle.abort();
+        .await;
     }
 
     #[tokio::test]
     async fn download_to_file_fails_on_sha_mismatch() {
         let data = b"hello swiftmask";
-        let (handle, port) = spawn_local_server(data.to_vec()).await;
-        let model = ModelEntry {
-            id: "test".into(),
-            name: "Test".into(),
-            file: "test.bin".into(),
-            size_bytes: data.len() as u64,
-            input_size: 0,
-            mean: vec![],
-            std: vec![],
-            license: "".into(),
-            source: "".into(),
-            download_url: format!("http://127.0.0.1:{}/test.bin", port),
-            sha256: "0000000000000000000000000000000000000000000000000000000000000001".into(),
-            bundled: false,
-            postprocess: PostprocessKind::MinMax,
-        };
+        let (handle, port) = spawn_local_server(data.to_vec(), Response::Normal).await;
+        let model = test_model_for_url(
+            port,
+            data,
+            "0000000000000000000000000000000000000000000000000000000000000001".into(),
+        );
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test.bin");
         let err = download_to_file(&model, &path, |_, _| {}, None)
@@ -997,38 +865,6 @@ mod tests {
         assert!(!path.exists());
         assert!(!partial_path_for(&path).exists());
         handle.abort();
-    }
-
-    /// Serves `body` one byte at a time with a short delay so cancel can land mid-stream.
-    async fn spawn_slow_byte_server(body: Vec<u8>) -> (tokio::task::AbortHandle, u16) {
-        use tokio::io::AsyncWriteExt;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let handle = tokio::spawn(async move {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            if read_http_headers(&mut stream).await.is_err() {
-                return;
-            }
-            let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            if stream.write_all(response.as_bytes()).await.is_err() {
-                return;
-            }
-            for byte in body {
-                if stream.write_all(&[byte]).await.is_err() {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            let _ = stream.flush().await;
-            let _ = stream.shutdown().await;
-        });
-        (handle.abort_handle(), port)
     }
 
     fn test_model_for_url(port: u16, body: &[u8], sha256: String) -> ModelEntry {
@@ -1053,7 +889,7 @@ mod tests {
     async fn download_cancel_mid_stream_keeps_partial() {
         let data = b"slow-bytes-for-cancel-test";
         let expected_hash = compute_sha256(data);
-        let (handle, port) = spawn_slow_byte_server(data.to_vec()).await;
+        let (handle, port) = spawn_local_server(data.to_vec(), Response::Slow).await;
         let model = test_model_for_url(port, data, expected_hash);
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test.bin");
@@ -1098,21 +934,7 @@ mod tests {
         let partial = partial_path_for(&path);
         std::fs::write(&partial, data).unwrap();
 
-        let model = ModelEntry {
-            id: "test".into(),
-            name: "Test".into(),
-            file: "test.bin".into(),
-            size_bytes: data.len() as u64,
-            input_size: 0,
-            mean: vec![],
-            std: vec![],
-            license: "".into(),
-            source: "".into(),
-            download_url: "http://127.0.0.1:9/nope".into(),
-            sha256: expected_hash.clone(),
-            bundled: false,
-            postprocess: PostprocessKind::MinMax,
-        };
+        let model = test_model_for_url(9, data, expected_hash.clone());
 
         let state = DownloadState::new();
         state.try_acquire().unwrap();
@@ -1148,7 +970,7 @@ mod tests {
     async fn finish_beats_cancel_when_download_completes_first() {
         let data = b"fast";
         let expected_hash = compute_sha256(data);
-        let (handle, port) = spawn_local_server(data.to_vec()).await;
+        let (handle, port) = spawn_local_server(data.to_vec(), Response::Normal).await;
         let model = test_model_for_url(port, data, expected_hash.clone());
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test.bin");
@@ -1184,7 +1006,7 @@ mod tests {
         let state = DownloadState::new();
         state.try_acquire().unwrap();
         let data = b"x";
-        let (handle, port) = spawn_local_server(data.to_vec()).await;
+        let (handle, port) = spawn_local_server(data.to_vec(), Response::Normal).await;
         let model = test_model_for_url(port, data, compute_sha256(data));
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test.bin");

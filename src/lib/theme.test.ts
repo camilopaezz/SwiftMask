@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useMemStorage } from "../test/memStorage";
 import {
   applyTheme,
   persistTheme,
@@ -8,7 +7,7 @@ import {
 } from "./theme";
 
 describe("readStoredTheme", () => {
-  useMemStorage();
+  beforeEach(() => localStorage.removeItem(THEME_STORAGE_KEY));
 
   it("returns null when nothing is stored", () => {
     expect(readStoredTheme()).toBeNull();
@@ -43,7 +42,7 @@ describe("storage resilience", () => {
       getItem: () => {
         throw new Error("denied");
       },
-    } as unknown as Storage);
+    });
     expect(readStoredTheme()).toBeNull();
   });
 
@@ -52,7 +51,7 @@ describe("storage resilience", () => {
       setItem: () => {
         throw new Error("denied");
       },
-    } as unknown as Storage);
+    });
     expect(() => persistTheme("dark")).not.toThrow();
   });
 });

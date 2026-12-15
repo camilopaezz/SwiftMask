@@ -58,8 +58,11 @@ pub fn load_config_from_path(path: &Path) -> Result<Config, AppError> {
     }
 }
 
-pub fn save_config(app: &AppHandle, config: &Config) -> Result<(), AppError> {
-    save_config_to_path(&config_path(app)?, config)
+pub fn update_config(app: &AppHandle, change: impl FnOnce(&mut Config)) -> Result<(), AppError> {
+    let path = config_path(app)?;
+    let mut config = load_config_from_path(&path)?;
+    change(&mut config);
+    save_config_to_path(&path, &config)
 }
 
 pub fn save_config_to_path(path: &Path, config: &Config) -> Result<(), AppError> {
@@ -68,8 +71,7 @@ pub fn save_config_to_path(path: &Path, config: &Config) -> Result<(), AppError>
     }
     let bytes = serde_json::to_vec_pretty(config)
         .map_err(|e| AppError::Config(format!("serialize config: {e}")))?;
-    write_atomic(path, &bytes).map_err(crate::error::config_io_error)?;
-    Ok(())
+    write_atomic(path, &bytes).map_err(crate::error::config_io_error)
 }
 
 #[cfg(test)]

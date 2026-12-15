@@ -1,102 +1,59 @@
 import i18n from "../i18n";
 import { type QueueItem, queueStore } from "../stores/queueStore";
 import { settingsStore } from "../stores/settingsStore";
-import { uiStore } from "../stores/uiStore";
 import {
+  type CancelDeps,
   isProcessBusy,
   type ProcessSettings,
-  prodCancelDeps,
   prodStartProcessDeps,
+  requestCancel,
+  type StartProcessDeps,
+  showFallback,
 } from "./currentImage";
-import { type FallbackInfo, formatFallbackNotice } from "./errorCopy";
+import type { FallbackInfo } from "./errorCopy";
 import { showFinishNotice } from "./finishNotice";
 import { isProcessableMode } from "./models";
-import { ERROR_CODES, parseAppError } from "./parseAppError";
-import { deriveOutputPath, resolveOutputDir } from "./path";
 import {
-  type BatchOverwriteChoice,
   type BatchOverwriteChooser,
   prodBatchOverwriteChooser,
   resolveBatchOverwrite,
-} from "./queueOverwrite";
+} from "./overwrite";
+import {
+  type AppErrorPayload,
+  ERROR_CODES,
+  parseAppError,
+} from "./parseAppError";
+import { deriveOutputPath, resolveOutputDir } from "./path";
+import { showAppNotice } from "./showAppErrorNotice";
 import {
   invokeCancelInference,
   invokeEnsureDir,
-  type JobTimings,
-  listenInferenceDone,
-  listenInferenceError,
-  listenInferenceFallback,
-  listenInferenceProgress,
+  listenInference,
 } from "./tauri";
 import { armWatchAutoRun, pauseWatchAutoRun } from "./watchAutoRun";
 
-export type QueueRunnerDeps = {
-  exists: (path: string) => Promise<boolean>;
-  /** One-shot overwrite / skip / cancel chooser for existing outputs. */
-  chooseOverwrite: BatchOverwriteChooser;
-  removeBackground: (job: {
-    id: string;
-    inputPath: string;
-    outputPath: string;
-    modelId: string;
-  }) => Promise<void>;
-  cancelInference: (jobId: string) => Promise<void>;
-  getSettings: () => ProcessSettings;
-  /**
-   * Create output directory (and parents) when a folder session first writes.
-   * Not called on Open folder — only when a Process run is about to write.
-   */
-  ensureDir?: (path: string) => Promise<void>;
-  /**
-   * When true, skip the batch overwrite dialog and always overwrite.
-   * Used by folder-watch auto-run (spec §2.5).
-   */
-  forceOverwriteAll?: boolean;
-  /**
-   * Which pending rows this run may drain.
-   * - `all` (default): manual Process — every pending item
-   * - `watch-only`: folder-watch auto-run — only items enqueued via watch
-   */
-  pendingScope?: "all" | "watch-only";
-  /** Optional: tests inject no-op listeners; prod uses tauri events. */
-  listenProgress?: (
-    handler: (payload: { id: string; stage: string; pct: number }) => void,
-  ) => Promise<() => void>;
-  listenDone?: (
-    handler: (payload: {
-      id: string;
-      output_path: string;
-      timings: JobTimings;
-    }) => void,
-  ) => Promise<() => void>;
-  listenError?: (
-    handler: (payload: { id: string; code?: string; message: string }) => void,
-  ) => Promise<() => void>;
-  listenFallback?: (
-    handler: (payload: {
-      id: string;
-      reason: string;
-      from_ep: string;
-      to_ep: string;
-    }) => void,
-  ) => Promise<() => void>;
-};
+export type QueueRunnerDeps = Omit<StartProcessDeps, "ask"> &
+  CancelDeps & {
+    chooseOverwrite: BatchOverwriteChooser;
+    /**
+     * When true, skip the batch overwrite dialog and always overwrite.
+     * Used by folder-watch auto-run (spec §2.5).
+     */
+    forceOverwriteAll?: boolean;
+    /**
+     * Which pending rows this run may drain.
+     * - `all` (default): manual Process — every pending item
+     * - `watch-only`: folder-watch auto-run — only items enqueued via watch
+     */
+    pendingScope?: "all" | "watch-only";
+    listen?: typeof listenInference;
+  };
 
-function isRunnablePending(
-  item: QueueItem,
-  scope: "all" | "watch-only",
-): boolean {
-  if (item.status !== "pending") return false;
-  if (scope === "watch-only") return item.fromWatch === true;
-  return true;
-}
-
-let runLoopActive = false;
-/** Bumped when a run truly starts processing and when force-aborted before the loop. */
-let runGeneration = 0;
+// Each run owns its latch, including during the overwrite dialog.
+let activeRun: symbol | null = null;
 
 export function isQueueRunActive(): boolean {
-  return runLoopActive || queueStore.getState().running;
+  return activeRun !== null || queueStore.getState().running;
 }
 
 /**
@@ -105,7 +62,7 @@ export function isQueueRunActive(): boolean {
  */
 export async function waitForQueueIdle(timeoutMs = 60_000): Promise<void> {
   const start = Date.now();
-  while (runLoopActive || queueStore.getState().running) {
+  while (isQueueRunActive()) {
     if (Date.now() - start > timeoutMs) {
       throw new Error("waitForQueueIdle: timed out");
     }
@@ -115,15 +72,8 @@ export async function waitForQueueIdle(timeoutMs = 60_000): Promise<void> {
 
 /** Clear run latches so callers can recover after a stuck cancel. */
 export function forceQueueIdle(): void {
-  runLoopActive = false;
-  runGeneration += 1;
+  activeRun = null;
   queueStore.getState().setRunning(false);
-  queueStore.getState().setCancelRequested(false);
-}
-
-/** Test-only: clear module latch left by aborted/parallel suite runs. */
-export function resetQueueRunnerForTests(): void {
-  forceQueueIdle();
 }
 
 function itemOutputDir(
@@ -138,25 +88,19 @@ function itemOutputDir(
   );
 }
 
-function refreshOutputPaths(settings: ProcessSettings): void {
-  const { items, patchItem } = queueStore.getState();
-  for (const item of items) {
-    if (item.status !== "pending" && item.status !== "failed") continue;
+function refreshOutputPaths(settings: ProcessSettings) {
+  const original = queueStore.getState().items;
+  const items = original.map((item) => {
+    if (item.status !== "pending" && item.status !== "failed") return item;
     const outputPath = deriveOutputPath(
       item.inputPath,
       itemOutputDir(item, settings),
       settings.mode,
     );
-    if (outputPath !== item.outputPath) {
-      patchItem(item.id, { outputPath });
-    }
-  }
-}
-
-function clearRunLatch(): void {
-  runLoopActive = false;
-  queueStore.getState().setRunning(false);
-  queueStore.getState().setCancelRequested(false);
+    return outputPath === item.outputPath ? item : { ...item, outputPath };
+  });
+  if (items.some((item, i) => item !== original[i]))
+    queueStore.setState({ items });
 }
 
 /**
@@ -165,8 +109,7 @@ function clearRunLatch(): void {
 export async function startQueueProcess(
   deps: QueueRunnerDeps = prodQueueRunnerDeps(),
 ): Promise<"started" | "busy" | "empty" | "cancelled" | "blocked"> {
-  if (runLoopActive || queueStore.getState().running) return "busy";
-  if (isProcessBusy()) return "busy";
+  if (isQueueRunActive() || isProcessBusy()) return "busy";
 
   const settings = deps.getSettings();
   const { mode, models } = settingsStore.getState();
@@ -176,134 +119,81 @@ export async function startQueueProcess(
   refreshOutputPaths(settings);
   const pendingScope = deps.pendingScope ?? "all";
 
-  const pending = queueStore
-    .getState()
-    .items.filter((i) => isRunnablePending(i, pendingScope));
+  const runnable = (item: QueueItem) =>
+    item.status === "pending" &&
+    (pendingScope === "all" || item.fromWatch === true);
+  const pending = queueStore.getState().items.filter(runnable);
   if (pending.length === 0) return "empty";
 
-  // Latch before overwrite dialog so a second Process returns busy immediately.
-  runLoopActive = true;
+  const run = Symbol();
+  activeRun = run;
   queueStore.getState().setRunning(true);
-  queueStore.getState().setCancelRequested(false);
-  const startGeneration = ++runGeneration;
-
-  let choice: BatchOverwriteChoice;
+  const cancelled = () =>
+    activeRun !== run || queueStore.getState().cancelRequested;
+  let succeeded = 0;
+  let failed = 0;
+  let lastFallback: FallbackInfo | null = null;
+  let notify = false;
+  let unsubscribe: (() => void) | undefined;
+  let job:
+    | { id: string; itemId: string; output?: string; error?: AppErrorPayload }
+    | undefined;
   try {
-    choice = deps.forceOverwriteAll
+    const choice = deps.forceOverwriteAll
       ? "overwrite_all"
       : await resolveBatchOverwrite(
           pending.map((i) => i.outputPath),
           deps.exists,
           deps.chooseOverwrite,
         );
-  } catch (err) {
-    runGeneration += 1;
-    clearRunLatch();
-    throw err;
-  }
+    if (choice === "cancel" || cancelled() || !queueStore.getState().active)
+      return "cancelled";
 
-  if (choice === "cancel") {
-    runGeneration += 1;
-    clearRunLatch();
-    return "cancelled";
-  }
+    const stillPending = queueStore.getState().items.filter(runnable);
+    if (!stillPending.length) return "empty";
+    if (pendingScope === "all") armWatchAutoRun();
 
-  // Re-validate after dialog: queue may have been cleared or generation bumped.
-  if (
-    startGeneration !== runGeneration ||
-    !queueStore.getState().active ||
-    queueStore.getState().cancelRequested
-  ) {
-    runGeneration += 1;
-    clearRunLatch();
-    return "cancelled";
-  }
-
-  const stillPending = queueStore
-    .getState()
-    .items.filter((i) => isRunnablePending(i, pendingScope));
-  if (stillPending.length === 0) {
-    runGeneration += 1;
-    clearRunLatch();
-    return "empty";
-  }
-
-  // Manual Process that actually starts arms watch auto-run for later arrivals.
-  // Watch-only auto-runs must not arm themselves.
-  if (pendingScope === "all") {
-    armWatchAutoRun();
-  }
-
-  const runOverwritePolicy: Exclude<BatchOverwriteChoice, "cancel"> = choice;
-
-  let succeeded = 0;
-  let failed = 0;
-  let wasCancelled = false;
-  let lastFallback: FallbackInfo | null = null;
-
-  // Pre-mark skip_existing targets so they never remain pending.
-  if (runOverwritePolicy === "skip_existing") {
-    for (const item of stillPending) {
-      if (await deps.exists(item.outputPath)) {
-        queueStore.getState().patchItem(item.id, {
-          status: "done",
-          progress: 100,
-          stage: null,
-        });
-        succeeded += 1;
+    // Pre-mark skip_existing targets so they never remain pending.
+    if (choice === "skip_existing") {
+      for (const item of stillPending) {
+        const exists = await deps.exists(item.outputPath);
+        if (cancelled()) return "cancelled";
+        if (exists) {
+          queueStore.getState().markDone(item.id, item.outputPath);
+          succeeded += 1;
+        }
       }
     }
-  }
 
-  // Create a folder queue's output directory before its run starts.
-  const ensuredDirs = new Set<string>();
-  const workLeft = queueStore
-    .getState()
-    .items.some((i) => isRunnablePending(i, pendingScope));
-  if (workLeft) {
-    const source = queueStore.getState().source;
+    // Create a folder queue's output directory before its run starts.
+    const ensuredDirs = new Set<string>();
+    const { source, items } = queueStore.getState();
     const ensureDir = deps.ensureDir ?? invokeEnsureDir;
-    const needsFolderOutput = queueStore
-      .getState()
-      .items.some(
-        (item) =>
-          isRunnablePending(item, pendingScope) && !item.defaultOutputDir,
-      );
-    if (source?.kind === "folder" && needsFolderOutput) {
-      const outputDir = source.outputDir;
+    if (
+      source?.kind === "folder" &&
+      items.some((item) => runnable(item) && !item.defaultOutputDir)
+    ) {
       try {
-        await ensureDir(outputDir);
-        ensuredDirs.add(outputDir);
+        await ensureDir(source.outputDir);
+        ensuredDirs.add(source.outputDir);
       } catch (err) {
-        runGeneration += 1;
-        clearRunLatch();
-        uiStore.getState().showNotice({
-          severity: "error",
-          title: i18n.t("errors.ensureDirFailed.title"),
-          body: outputDir,
-          code: "ensure_dir_failed",
-        });
+        if (cancelled()) return "cancelled";
+        showAppNotice(
+          {
+            title: i18n.t("errors.ensureDirFailed.title"),
+            body: source.outputDir,
+          },
+          "error",
+          "ensure_dir_failed",
+        );
         console.error("ensure_dir failed", err);
         return "blocked";
       }
     }
-  }
 
-  try {
-    // Snapshot order by current store sort; re-read pending each iteration for appends.
-    while (true) {
-      if (queueStore.getState().cancelRequested) {
-        wasCancelled = true;
-        break;
-      }
-      if (startGeneration !== runGeneration) {
-        wasCancelled = true;
-        break;
-      }
-
-      const next = queueStore
-        .getState()
-        .items.find((i) => isRunnablePending(i, pendingScope));
+    // Re-read each time to pick up mid-run appends.
+    while (!cancelled()) {
+      const next = queueStore.getState().items.find(runnable);
       if (!next) break;
 
       const liveSettings = deps.getSettings();
@@ -311,9 +201,10 @@ export async function startQueueProcess(
       // Pixel items may be appended after the run's initial directory check.
       if (next.defaultOutputDir && outputDir && !ensuredDirs.has(outputDir)) {
         try {
-          await (deps.ensureDir ?? invokeEnsureDir)(outputDir);
+          await ensureDir(outputDir);
           ensuredDirs.add(outputDir);
         } catch (err) {
+          if (cancelled()) break;
           console.error("ensure clipboard output directory failed", err);
           queueStore.getState().markFailed(next.id, {
             code: "ensure_dir_failed",
@@ -329,23 +220,51 @@ export async function startQueueProcess(
         liveSettings.mode,
       );
 
-      // Sticky overwrite policy for mid-run appends (and any remaining exists).
-      if (runOverwritePolicy === "skip_existing") {
-        if (await deps.exists(outputPath)) {
-          queueStore.getState().patchItem(next.id, {
-            status: "done",
-            progress: 100,
-            stage: null,
-            outputPath,
-          });
-          succeeded += 1;
-          continue;
-        }
+      // Mid-run appends follow the same overwrite choice as the initial rows.
+      const skip =
+        choice === "skip_existing" && (await deps.exists(outputPath));
+      if (cancelled()) break;
+      if (skip) {
+        queueStore.getState().markDone(next.id, outputPath);
+        succeeded++;
+        continue;
       }
-      // overwrite_all: always write (no exists check)
 
+      // Subscribe once for the run. Late events must match the current job.
+      unsubscribe ??= await (deps.listen ?? listenInference)({
+        progress({ id, pct, stage }) {
+          if (job?.id === id && activeRun === run)
+            queueStore
+              .getState()
+              .patchItem(job.itemId, { progress: pct, stage });
+        },
+        done({ id, output_path, timings }) {
+          if (job?.id !== id || activeRun !== run) return;
+          job.output = output_path;
+          job.error = undefined;
+          settingsStore.setState({ lastJobTimings: timings });
+        },
+        fallback(payload) {
+          if (job?.id === payload.id && activeRun === run)
+            lastFallback = showFallback(payload);
+        },
+        error(payload) {
+          if (job?.id !== payload.id || activeRun !== run) return;
+          job.error =
+            payload.message === "cancelled"
+              ? { code: ERROR_CODES.cancelled, message: payload.message }
+              : parseAppError(payload);
+        },
+      });
+      if (cancelled()) break;
+      if (
+        !queueStore
+          .getState()
+          .items.some((item) => item.id === next.id && runnable(item))
+      )
+        continue;
       const jobId = crypto.randomUUID();
-
+      job = { id: jobId, itemId: next.id };
       queueStore.getState().patchItem(next.id, {
         status: "processing",
         progress: 0,
@@ -354,157 +273,51 @@ export async function startQueueProcess(
         jobId,
         outputPath,
       });
-      if (!queueStore.getState().pinnedId) {
-        queueStore.getState().select(next.id);
-        // select pins — clear pin so auto-follow continues
-        queueStore.getState().pin(null);
-      }
-
-      const unsubs: Array<() => void> = [];
-      const listenProgress = deps.listenProgress ?? listenInferenceProgress;
-      const listenDone = deps.listenDone ?? listenInferenceDone;
-      const listenError = deps.listenError ?? listenInferenceError;
-      const listenFallback = deps.listenFallback ?? listenInferenceFallback;
+      if (!queueStore.getState().pinnedId)
+        queueStore.setState({ selectedId: next.id });
       try {
-        unsubs.push(
-          await listenProgress((payload) => {
-            if (payload.id !== jobId) return;
-            const cur = queueStore
-              .getState()
-              .items.find((i) => i.id === next.id);
-            if (cur?.status !== "processing") return;
-            queueStore.getState().patchItem(next.id, {
-              progress: payload.pct,
-              stage: payload.stage,
-            });
-          }),
-        );
-
-        let terminal: "done" | "error" | "cancel" | null = null;
-        let terminalOutput = outputPath;
-        let terminalError = { code: "unknown", message: "failed" };
-
-        unsubs.push(
-          await listenDone((payload) => {
-            if (payload.id !== jobId) return;
-            terminal = "done";
-            terminalOutput = payload.output_path;
-            settingsStore.getState().setLastJobTimings(payload.timings);
-          }),
-        );
-        // Soft GPU→CPU notice mid-run (AppNotice only); finish prefers this wording.
-        unsubs.push(
-          await listenFallback((payload) => {
-            if (payload.id !== jobId) return;
-            lastFallback = {
-              from_ep: payload.from_ep,
-              to_ep: payload.to_ep,
-              reason: payload.reason,
-            };
-            const copy = formatFallbackNotice(
-              payload.from_ep,
-              payload.to_ep,
-              payload.reason,
-            );
-            uiStore.getState().showNotice({
-              severity: "warning",
-              title: copy.title,
-              body: copy.body,
-              code: "inference_fallback",
-            });
-          }),
-        );
-        unsubs.push(
-          await listenError((payload) => {
-            if (payload.id !== jobId) return;
-            const parsed =
-              typeof payload.code === "string" && payload.code.length > 0
-                ? { code: payload.code, message: payload.message }
-                : parseAppError(payload.message);
-            if (
-              parsed.code === ERROR_CODES.cancelled ||
-              payload.message === "cancelled"
-            ) {
-              terminal = "cancel";
-            } else {
-              terminal = "error";
-              terminalError = {
-                code: parsed.code,
-                message: parsed.message || payload.message,
-              };
-            }
-          }),
-        );
-
-        try {
-          await deps.removeBackground({
-            id: jobId,
-            inputPath: next.inputPath,
-            outputPath,
-            modelId: liveSettings.mode,
-          });
-          // Invoke resolves after job; prefer event if it won the race.
-          if (terminal === null) terminal = "done";
-        } catch (err: unknown) {
-          const parsed = parseAppError(err);
-          if (
-            parsed.code === ERROR_CODES.cancelled ||
-            queueStore.getState().cancelRequested
-          ) {
-            terminal = "cancel";
-          } else {
-            terminal = "error";
-            terminalError = {
-              code: parsed.code,
-              message: parsed.message,
-            };
-          }
-        }
-
-        // Brief wait for late events if invoke returned first.
-        if (terminal === "done" || terminal === null) {
-          await new Promise((r) => setTimeout(r, 30));
-        }
-
-        if (queueStore.getState().cancelRequested || terminal === "cancel") {
-          queueStore.getState().patchItem(next.id, {
-            status: "pending",
-            progress: 0,
-            stage: null,
-            jobId: null,
-            error: null,
-          });
-          try {
-            await deps.cancelInference(jobId);
-          } catch {
-            // slot may already be free
-          }
-          wasCancelled = true;
-          break;
-        }
-
-        if (terminal === "error") {
-          queueStore.getState().markFailed(next.id, terminalError);
-          failed += 1;
-          continue;
-        }
-
-        queueStore.getState().markDone(next.id, terminalOutput);
-        succeeded += 1;
-      } finally {
-        for (const u of unsubs) u();
+        await deps.removeBackground({
+          id: jobId,
+          inputPath: next.inputPath,
+          outputPath,
+          modelId: liveSettings.mode,
+        });
+      } catch (err) {
+        job.error = parseAppError(err);
       }
-    }
-  } finally {
-    runLoopActive = false;
-    queueStore.getState().setRunning(false);
-    queueStore.getState().setCancelRequested(false);
-    if (!wasCancelled) {
-      showFinishNotice(succeeded, failed, lastFallback);
-    }
-  }
+      // Brief wait for late events if invoke returned first.
+      if (!job.error && job.output === undefined)
+        await new Promise((resolve) => setTimeout(resolve, 30));
 
-  return "started";
+      if (activeRun !== run) break;
+      if (cancelled() || job.error?.code === ERROR_CODES.cancelled) {
+        queueStore.getState().resetToPending(next.id);
+        try {
+          await deps.cancelInference(jobId);
+        } catch {
+          // slot may already be free
+        }
+        return "started";
+      }
+
+      if (job.error) {
+        queueStore.getState().markFailed(next.id, job.error);
+        failed++;
+      } else {
+        queueStore.getState().markDone(next.id, job.output ?? outputPath);
+        succeeded++;
+      }
+      job = undefined;
+    }
+    notify = !cancelled();
+    return "started";
+  } finally {
+    if (activeRun === run) {
+      forceQueueIdle();
+      if (notify) showFinishNotice(succeeded, failed, lastFallback);
+    }
+    unsubscribe?.();
+  }
 }
 
 /**
@@ -517,33 +330,18 @@ export async function cancelQueueProcess(
   },
 ): Promise<void> {
   const state = queueStore.getState();
-  if (!runLoopActive && !state.running) return;
+  if (!isQueueRunActive()) return;
   // After cancel, watch keeps enqueueing but does not auto-start until Process.
   pauseWatchAutoRun();
   queueStore.getState().setCancelRequested(true);
   const current = state.items.find((i) => i.status === "processing");
-  if (current?.jobId) {
-    try {
-      await deps.cancelInference(current.jobId);
-    } catch {
-      try {
-        await deps.cancelInference(current.jobId);
-      } catch {
-        // keep cancelRequested; loop will still exit
-      }
-    }
-  }
+  if (current?.jobId) await requestCancel(deps, current.jobId);
 }
 
 export function prodQueueRunnerDeps(): QueueRunnerDeps {
-  const start = prodStartProcessDeps();
-  const cancel = prodCancelDeps();
   return {
-    exists: start.exists,
+    ...prodStartProcessDeps(),
     chooseOverwrite: prodBatchOverwriteChooser,
-    removeBackground: start.removeBackground,
-    cancelInference: cancel.cancelInference,
-    getSettings: start.getSettings,
-    ensureDir: invokeEnsureDir,
+    cancelInference: invokeCancelInference,
   };
 }

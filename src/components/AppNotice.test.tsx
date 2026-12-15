@@ -41,52 +41,47 @@ describe("AppNotice auto-dismiss", () => {
     uiStore.getState().dismissNotice();
   });
 
-  it("auto-dismisses info after 5s", () => {
-    uiStore.getState().showNotice({
+  function notice() {
+    return mounted?.container.querySelector<HTMLElement>(
+      '[data-testid="app-notice"]',
+    );
+  }
+
+  function advance(ms: number) {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  function expectDismissalAfter(ms: number) {
+    advance(ms - 1);
+    expect(notice()).toBeTruthy();
+    advance(1);
+    expect(notice()).toBeNull();
+  }
+
+  // React synthesizes mouse enter/leave from bubbling over/out events.
+  function hover(el: HTMLElement, type: "mouseover" | "mouseout") {
+    act(() => {
+      el.dispatchEvent(
+        new MouseEvent(type, { bubbles: true, relatedTarget: document.body }),
+      );
+    });
+  }
+
+  it.each([
+    {
       severity: "info",
+      ms: 5000,
       title: "Finished: 1 succeeded, 0 failed",
       code: "queue_finished",
-    });
+    },
+    { severity: "warning", ms: 8000, title: "Finished: 1 succeeded, 1 failed" },
+  ] as const)("auto-dismisses $severity after $ms ms", ({ ms, ...message }) => {
+    uiStore.getState().showNotice(message);
     mounted = mount();
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
-
-    act(() => {
-      vi.advanceTimersByTime(4999);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
-
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeNull();
-  });
-
-  it("auto-dismisses warning after 8s", () => {
-    uiStore.getState().showNotice({
-      severity: "warning",
-      title: "Finished: 1 succeeded, 1 failed",
-    });
-    mounted = mount();
-
-    act(() => {
-      vi.advanceTimersByTime(7999);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
-
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeNull();
+    expect(notice()).toBeTruthy();
+    expectDismissalAfter(ms);
   });
 
   it("keeps errors until dismissed", () => {
@@ -96,12 +91,8 @@ describe("AppNotice auto-dismiss", () => {
     });
     mounted = mount();
 
-    act(() => {
-      vi.advanceTimersByTime(60_000);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
+    advance(60_000);
+    expect(notice()).toBeTruthy();
 
     const btn = mounted.container.querySelector(
       `button[aria-label="${i18n.t("notice.dismiss")}"]`,
@@ -109,9 +100,7 @@ describe("AppNotice auto-dismiss", () => {
     act(() => {
       btn.click();
     });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeNull();
+    expect(notice()).toBeNull();
   });
 
   it("pauses auto-dismiss while hovered", () => {
@@ -120,146 +109,54 @@ describe("AppNotice auto-dismiss", () => {
       title: "hi",
     });
     mounted = mount();
-    const el = mounted.container.querySelector(
-      '[data-testid="app-notice"]',
-    ) as HTMLElement;
+    const el = notice()!;
 
-    act(() => {
-      vi.advanceTimersByTime(3000);
-    });
-    // React maps onMouseEnter/Leave to mouseover/mouseout with relatedTarget.
-    act(() => {
-      el.dispatchEvent(
-        new MouseEvent("mouseover", {
-          bubbles: true,
-          relatedTarget: document.body,
-        }),
-      );
-    });
+    advance(3000);
+    hover(el, "mouseover");
 
-    act(() => {
-      vi.advanceTimersByTime(10_000);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
+    advance(10_000);
+    expect(notice()).toBeTruthy();
 
-    act(() => {
-      el.dispatchEvent(
-        new MouseEvent("mouseout", {
-          bubbles: true,
-          relatedTarget: document.body,
-        }),
-      );
-    });
-    act(() => {
-      vi.advanceTimersByTime(1999);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
-
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeNull();
+    hover(el, "mouseout");
+    expectDismissalAfter(2000);
   });
 
+  function replaceNotice(title: string, severity: "info" | "error" = "info") {
+    act(() => {
+      uiStore.getState().showNotice({ id: title, severity, title });
+    });
+    expect(mounted?.container.textContent).toContain(title);
+  }
+
   it("resets timer when a new notice replaces the old one", () => {
-    uiStore.getState().showNotice({
-      id: "a",
-      severity: "info",
-      title: "first",
-    });
     mounted = mount();
-
-    act(() => {
-      vi.advanceTimersByTime(4000);
-    });
-
-    act(() => {
-      uiStore.getState().showNotice({
-        id: "b",
-        severity: "info",
-        title: "second",
-      });
-    });
-    expect(mounted.container.textContent).toContain("second");
-
-    act(() => {
-      vi.advanceTimersByTime(4000);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
-
-    act(() => {
-      vi.advanceTimersByTime(1000);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeNull();
+    replaceNotice("first");
+    advance(4000);
+    replaceNotice("second");
+    advance(4000);
+    expect(notice()).toBeTruthy();
+    expectDismissalAfter(1000);
   });
 
   it("keeps pause when a notice is replaced while hovered", () => {
-    uiStore.getState().showNotice({
-      id: "a",
-      severity: "info",
-      title: "first",
-    });
     mounted = mount();
-    const el = mounted.container.querySelector(
-      '[data-testid="app-notice"]',
-    ) as HTMLElement;
+    replaceNotice("first");
+    const el = notice()!;
+    hover(el, "mouseover");
+    replaceNotice("second");
+    advance(10_000);
+    expect(notice()).toBeTruthy();
+    hover(el, "mouseout");
+    expectDismissalAfter(5000);
+  });
 
-    act(() => {
-      el.dispatchEvent(
-        new MouseEvent("mouseover", {
-          bubbles: true,
-          relatedTarget: document.body,
-        }),
-      );
-    });
-
-    act(() => {
-      uiStore.getState().showNotice({
-        id: "b",
-        severity: "info",
-        title: "second",
-      });
-    });
-    expect(mounted.container.textContent).toContain("second");
-
-    // Full 5s would have elapsed if the replace re-armed a running timer.
-    act(() => {
-      vi.advanceTimersByTime(10_000);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
-
-    act(() => {
-      el.dispatchEvent(
-        new MouseEvent("mouseout", {
-          bubbles: true,
-          relatedTarget: document.body,
-        }),
-      );
-    });
-    act(() => {
-      vi.advanceTimersByTime(4999);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeTruthy();
-
-    act(() => {
-      vi.advanceTimersByTime(1);
-    });
-    expect(
-      mounted.container.querySelector('[data-testid="app-notice"]'),
-    ).toBeNull();
+  it("resumes auto-dismiss after leaving a sticky replacement", () => {
+    mounted = mount();
+    replaceNotice("first");
+    hover(notice()!, "mouseover");
+    replaceNotice("sticky", "error");
+    hover(notice()!, "mouseout");
+    replaceNotice("third");
+    expectDismissalAfter(5000);
   });
 });

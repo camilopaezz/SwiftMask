@@ -19,13 +19,11 @@ export function showAppErrorNotice(
   options: ShowNoticeOptions = {},
 ): void {
   const parsed = parseAppError(err);
-  const copy = options.copy ?? formatError(parsed.code, parsed.message);
-  uiStore.getState().showNotice({
-    severity: options.severity ?? "error",
-    title: copy.title,
-    body: copy.body,
-    code: options.code ?? parsed.code,
-  });
+  showAppNotice(
+    options.copy ?? formatError(parsed.code, parsed.message),
+    options.severity ?? "error",
+    options.code ?? parsed.code,
+  );
 }
 
 /** Push a non-error / soft-degrade notice without an underlying throw. */
@@ -36,8 +34,7 @@ export function showAppNotice(
 ): void {
   uiStore.getState().showNotice({
     severity,
-    title: copy.title,
-    body: copy.body,
+    ...copy,
     code,
   });
 }

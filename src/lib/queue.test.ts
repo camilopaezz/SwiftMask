@@ -1,71 +1,49 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { imageStore } from "../stores/imageStore";
 import { queueStore } from "../stores/queueStore";
 import { uiStore } from "../stores/uiStore";
-import { resetProcessGateForTests } from "./currentImage";
 import {
   clearQueue,
   enqueueFromDrop,
-  isImageFile,
   loadSingleImage,
   openFolderAsQueue,
   QUEUE_ENQUEUE_CONFIRM_THRESHOLD,
-  removeQueueItem,
 } from "./queue";
-import { resolveBatchOverwrite } from "./queueOverwrite";
 import * as queueRunner from "./queueRunner";
+
+function dropFiles(paths: string[]) {
+  return enqueueFromDrop(
+    paths,
+    { mode: "u2netp", outputDir: null },
+    { askConfirm: vi.fn(), pathIsDir: async () => false },
+  );
+}
 
 describe("queue domain", () => {
   beforeEach(() => {
-    resetProcessGateForTests();
-    queueRunner.resetQueueRunnerForTests();
-    imageStore.setState({ current: null });
+    queueRunner.forceQueueIdle();
+    imageStore.setState(imageStore.getInitialState());
     queueStore.getState().clearAll();
     uiStore.getState().dismissNotice();
-  });
-
-  describe("isImageFile", () => {
-    it("accepts known extensions", () => {
-      expect(isImageFile("/a/b.PNG")).toBe(true);
-      expect(isImageFile("x.webp")).toBe(true);
-    });
-    it("rejects other files", () => {
-      expect(isImageFile("/a/b.txt")).toBe(false);
-      expect(isImageFile("/folder")).toBe(false);
-    });
   });
 
   describe("enqueueFromDrop", () => {
     const settings = { mode: "u2netp", outputDir: null as string | null };
 
     it("rejects non-image only drops with notice", async () => {
-      const result = await enqueueFromDrop(
-        ["/tmp/notes.txt", "/tmp/readme.md"],
-        settings,
-        {
-          askConfirm: vi.fn(),
-          pathIsDir: async () => false,
-        },
-      );
+      const result = await dropFiles(["/tmp/notes.txt", "/tmp/readme.md"]);
       expect(result).toBe("rejected");
       expect(queueStore.getState().active).toBe(false);
     });
 
     it("rejects mixed image + non-image", async () => {
-      const result = await enqueueFromDrop(
-        ["/tmp/a.jpg", "/tmp/notes.txt"],
-        settings,
-        { askConfirm: vi.fn(), pathIsDir: async () => false },
-      );
+      const result = await dropFiles(["/tmp/a.jpg", "/tmp/notes.txt"]);
       expect(result).toBe("rejected");
       expect(queueStore.getState().items).toHaveLength(0);
     });
 
     it("activates queue for multi-image drop even when N=1", async () => {
-      const result = await enqueueFromDrop(["/tmp/one.png"], settings, {
-        askConfirm: vi.fn(),
-        pathIsDir: async () => false,
-      });
+      const result = await dropFiles(["/tmp/one.png"]);
       expect(result).toBe("enqueued");
       const q = queueStore.getState();
       expect(q.active).toBe(true);
@@ -77,29 +55,16 @@ describe("queue domain", () => {
     });
 
     it("appends and dedups on second drop", async () => {
-      await enqueueFromDrop(["/tmp/a.jpg", "/tmp/b.jpg"], settings, {
-        askConfirm: vi.fn(),
-        pathIsDir: async () => false,
-      });
-      const result = await enqueueFromDrop(
-        ["/tmp/b.jpg", "/tmp/c.jpg"],
-        settings,
-        { askConfirm: vi.fn(), pathIsDir: async () => false },
-      );
+      await dropFiles(["/tmp/a.jpg", "/tmp/b.jpg"]);
+      const result = await dropFiles(["/tmp/b.jpg", "/tmp/c.jpg"]);
       expect(result).toBe("appended");
       const paths = queueStore.getState().items.map((i) => i.inputPath);
       expect(paths).toEqual(["/tmp/a.jpg", "/tmp/b.jpg", "/tmp/c.jpg"]);
     });
 
     it("dedups Windows-like paths that only differ by separator/case", async () => {
-      await enqueueFromDrop(["C:\\Pics\\A.JPG"], settings, {
-        askConfirm: vi.fn(),
-        pathIsDir: async () => false,
-      });
-      const result = await enqueueFromDrop(["C:/Pics/a.jpg"], settings, {
-        askConfirm: vi.fn(),
-        pathIsDir: async () => false,
-      });
+      await dropFiles(["C:\\Pics\\A.JPG"]);
+      const result = await dropFiles(["C:/Pics/a.jpg"]);
       expect(result).toBe("rejected");
       expect(queueStore.getState().items).toHaveLength(1);
     });
@@ -160,71 +125,37 @@ describe("queue domain", () => {
   describe("loadSingleImage", () => {
     const settings = { mode: "u2netp", outputDir: "/out" as string | null };
 
-    it("sets classic current and clears queue after confirm", async () => {
-      await enqueueFromDrop(
-        ["/tmp/a.jpg"],
-        { mode: "u2netp", outputDir: null },
-        {
-          askConfirm: vi.fn(),
-          pathIsDir: async () => false,
-        },
-      );
-      const askConfirm = vi.fn().mockResolvedValue(true);
-      const ok = await loadSingleImage("/tmp/solo.png", settings, {
-        askConfirm,
-      });
-      expect(ok).toBe(true);
-      expect(askConfirm).toHaveBeenCalled();
-      expect(queueStore.getState().active).toBe(false);
-      expect(imageStore.getState().current?.inputPath).toBe("/tmp/solo.png");
-      expect(imageStore.getState().current?.status).toBe("ready");
-    });
+    afterEach(() => vi.restoreAllMocks());
 
-    it("allows confirm while queue run is active (no hard busy block)", async () => {
-      await enqueueFromDrop(
-        ["/tmp/a.jpg"],
-        { mode: "u2netp", outputDir: null },
-        {
-          askConfirm: vi.fn(),
-          pathIsDir: async () => false,
-        },
-      );
-      const activeSpy = vi
-        .spyOn(queueRunner, "isQueueRunActive")
-        .mockReturnValue(true);
-      const cancelSpy = vi
-        .spyOn(queueRunner, "cancelQueueProcess")
-        .mockResolvedValue();
-      const idleSpy = vi
-        .spyOn(queueRunner, "waitForQueueIdle")
-        .mockResolvedValue();
-      try {
+    it.each([true, false])(
+      "confirms leaving the queue (running=%s) before loading one image",
+      async (running) => {
+        await dropFiles(["/tmp/a.jpg"]);
+        queueStore.getState().setRunning(running);
+        const cancel = vi
+          .spyOn(queueRunner, "cancelQueueProcess")
+          .mockResolvedValue();
+        const idle = vi
+          .spyOn(queueRunner, "waitForQueueIdle")
+          .mockResolvedValue();
         const askConfirm = vi.fn().mockResolvedValue(true);
         const ok = await loadSingleImage("/tmp/solo.png", settings, {
           askConfirm,
         });
         expect(ok).toBe(true);
-        expect(askConfirm).toHaveBeenCalled();
-        expect(cancelSpy).toHaveBeenCalled();
-        expect(idleSpy).toHaveBeenCalled();
+        expect(askConfirm).toHaveBeenCalledOnce();
+        expect(cancel).toHaveBeenCalledTimes(running ? 1 : 0);
+        expect(idle).toHaveBeenCalledTimes(running ? 1 : 0);
         expect(queueStore.getState().active).toBe(false);
-        expect(imageStore.getState().current?.inputPath).toBe("/tmp/solo.png");
-      } finally {
-        activeSpy.mockRestore();
-        cancelSpy.mockRestore();
-        idleSpy.mockRestore();
-      }
-    });
+        expect(imageStore.getState().current).toMatchObject({
+          inputPath: "/tmp/solo.png",
+          status: "ready",
+        });
+      },
+    );
 
     it("aborts when user declines leaving queue", async () => {
-      await enqueueFromDrop(
-        ["/tmp/a.jpg"],
-        { mode: "u2netp", outputDir: null },
-        {
-          askConfirm: vi.fn(),
-          pathIsDir: async () => false,
-        },
-      );
+      await dropFiles(["/tmp/a.jpg"]);
       const ok = await loadSingleImage("/tmp/solo.png", settings, {
         askConfirm: vi.fn().mockResolvedValue(false),
       });
@@ -236,37 +167,22 @@ describe("queue domain", () => {
 
   describe("remove and clear", () => {
     it("remove last item deactivates queue", async () => {
-      await enqueueFromDrop(
-        ["/tmp/a.jpg"],
-        { mode: "u2netp", outputDir: null },
-        {
-          askConfirm: vi.fn(),
-          pathIsDir: async () => false,
-        },
-      );
+      await dropFiles(["/tmp/a.jpg"]);
       const id = queueStore.getState().items[0]?.id;
       expect(id).toBeTruthy();
-      removeQueueItem(id!);
+      queueStore.getState().remove(id!);
       expect(queueStore.getState().active).toBe(false);
     });
 
     it("clearQueue resets state", async () => {
-      await enqueueFromDrop(
-        ["/tmp/a.jpg", "/tmp/b.jpg"],
-        { mode: "u2netp", outputDir: null },
-        { askConfirm: vi.fn(), pathIsDir: async () => false },
-      );
+      await dropFiles(["/tmp/a.jpg", "/tmp/b.jpg"]);
       await clearQueue();
       expect(queueStore.getState().items).toHaveLength(0);
       expect(queueStore.getState().active).toBe(false);
     });
 
     it("openFolder replace after confirm clears prior queue", async () => {
-      await enqueueFromDrop(
-        ["/tmp/old.jpg"],
-        { mode: "u2netp", outputDir: null },
-        { askConfirm: vi.fn(), pathIsDir: async () => false },
-      );
+      await dropFiles(["/tmp/old.jpg"]);
       const askConfirm = vi.fn().mockResolvedValue(true);
       const result = await openFolderAsQueue(
         "/tmp/product-shots",
@@ -285,11 +201,7 @@ describe("queue domain", () => {
 
   describe("status helpers", () => {
     it("marks done items to the bottom of the sort", async () => {
-      await enqueueFromDrop(
-        ["/tmp/a.jpg", "/tmp/b.jpg"],
-        { mode: "u2netp", outputDir: null },
-        { askConfirm: vi.fn(), pathIsDir: async () => false },
-      );
+      await dropFiles(["/tmp/a.jpg", "/tmp/b.jpg"]);
       const a = queueStore
         .getState()
         .items.find((i) => i.inputPath.endsWith("a.jpg"));
@@ -300,48 +212,11 @@ describe("queue domain", () => {
     });
 
     it("retryAllFailed resets failed to pending", async () => {
-      await enqueueFromDrop(
-        ["/tmp/a.jpg"],
-        { mode: "u2netp", outputDir: null },
-        { askConfirm: vi.fn(), pathIsDir: async () => false },
-      );
+      await dropFiles(["/tmp/a.jpg"]);
       const id = queueStore.getState().items[0]!.id;
       queueStore.getState().markFailed(id, { code: "x", message: "boom" });
       queueStore.getState().retryAllFailed();
       expect(queueStore.getState().items[0]?.status).toBe("pending");
     });
-  });
-});
-
-describe("resolveBatchOverwrite", () => {
-  it("returns overwrite_all when nothing exists", async () => {
-    const choose = vi.fn();
-    const choice = await resolveBatchOverwrite(
-      ["/a.png", "/b.png"],
-      async () => false,
-      choose,
-    );
-    expect(choice).toBe("overwrite_all");
-    expect(choose).not.toHaveBeenCalled();
-  });
-
-  it("forwards one-shot chooser result", async () => {
-    const choose = vi.fn().mockResolvedValue("skip_existing");
-    const choice = await resolveBatchOverwrite(
-      ["/a.png"],
-      async () => true,
-      choose,
-    );
-    expect(choice).toBe("skip_existing");
-    expect(choose).toHaveBeenCalledWith({ count: 1 });
-  });
-
-  it("maps cancel from chooser", async () => {
-    const choice = await resolveBatchOverwrite(
-      ["/a.png"],
-      async () => true,
-      async () => "cancel",
-    );
-    expect(choice).toBe("cancel");
   });
 });

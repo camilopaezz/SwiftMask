@@ -2,7 +2,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import type { Update } from "@tauri-apps/plugin-updater";
 import { type RefObject, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isUiLocked } from "../lib/busy";
+import { useUiLocked } from "../lib/busy";
 import { epLabel } from "../lib/epLabel";
 import {
   formatUnavailableEp,
@@ -14,20 +14,24 @@ import { showAppErrorNotice, showAppNotice } from "../lib/showAppErrorNotice";
 import {
   invokeClearOutputDir,
   invokeDetectGpu,
-  invokeGetConfig,
-  invokeGetRuntimeInfo,
   invokePickOutputDir,
-  invokeRunBenchmark,
   invokeSetEp,
 } from "../lib/tauri";
-import { isTheme, type Theme } from "../lib/theme";
+import { THEME_OPTIONS } from "../lib/theme";
 import {
+  type CheckUpdateResult,
   canCheckForUpdates,
   checkForUpdate,
   classifyUpdaterError,
   installUpdateAndRelaunch,
+  type UpdateUiStatus,
 } from "../lib/updater";
-import { useSettingsStore } from "../stores/settingsStore";
+import {
+  refreshRuntimeInfo,
+  runBenchmark,
+  settingsStore,
+  useSettingsStore,
+} from "../stores/settingsStore";
 import { stageLabel } from "./ProgressBar";
 
 export type SettingsPanelProps = {
@@ -41,20 +45,22 @@ export type SettingsPanelProps = {
   aboutEntryRef?: RefObject<HTMLButtonElement | null>;
 };
 
-type UpdateUiStatus =
-  | "idle"
-  | "checking"
-  | "up-to-date"
-  | "available"
-  | "downloading"
-  | "error"
-  | "restarting";
+const UPDATE_PILLS = {
+  idle: ["settings.pillStable", "neutral"],
+  checking: ["settings.pillChecking", "neutral"],
+  "up-to-date": ["settings.pillCurrent", "ok"],
+  available: ["settings.pillReady", "accent"],
+  downloading: ["settings.pillDownloading", "accent"],
+  restarting: ["settings.pillRestarting", "accent"],
+  error: ["settings.pillFailed", "warn"],
+} as const satisfies Record<UpdateUiStatus, readonly [string, string]>;
 
-const THEME_OPTIONS: { value: Theme; labelKey: string }[] = [
-  { value: "system", labelKey: "settings.themeSystem" },
-  { value: "light", labelKey: "settings.themeLight" },
-  { value: "dark", labelKey: "settings.themeDark" },
-];
+function reportFailure(operation: string) {
+  return (err: unknown) => {
+    console.error(`${operation} failed`, err);
+    showAppErrorNotice(err);
+  };
+}
 
 function formatVram(bytes: number): string {
   const gib = bytes / 1024 ** 3;
@@ -74,153 +80,107 @@ export function SettingsPanel({
   onOpenAbout,
   aboutEntryRef,
 }: SettingsPanelProps) {
-  const { t } = useTranslation();
-  const {
-    ep,
-    outputDir,
-    theme,
-    gpuInfo,
-    runtimeInfo,
-    lastJobTimings,
-    setEp: setEpInStore,
-    setOutputDir,
-    setTheme,
-    setGpuInfo,
-    setRuntimeInfo,
-  } = useSettingsStore();
-  const epLocked = isUiLocked();
+  const { t, i18n } = useTranslation();
+  const { ep, outputDir, theme, gpuInfo, runtimeInfo, lastJobTimings } =
+    useSettingsStore();
+  const epLocked = useUiLocked();
   const [loading, setLoading] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<UpdateUiStatus>("idle");
-  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+
   const [updatePercent, setUpdatePercent] = useState<number | null>(null);
+  const [check, setCheck] = useState<Promise<CheckUpdateResult> | null>(null);
   const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null);
+
+  const updateVersion = pendingUpdate?.version;
 
   useEffect(() => {
     if (!shellOpen) return;
     invokeDetectGpu()
-      .then((info) => setGpuInfo(info))
-      .catch((err: unknown) => {
-        console.error("detect_gpu failed", err);
-        showAppErrorNotice(err);
-      });
-    // Prefetch for About + version card; failures stay in console only when
-    // Settings no longer depends on the value for layout.
-    invokeGetRuntimeInfo()
-      .then((info) => setRuntimeInfo(info))
-      .catch((err: unknown) => {
-        console.error("get_runtime_info failed", err);
-      });
-  }, [shellOpen, setGpuInfo, setRuntimeInfo]);
+      .then((gpuInfo) => settingsStore.setState({ gpuInfo }))
+      .catch(reportFailure("detect_gpu"));
+    void refreshRuntimeInfo();
+  }, [shellOpen]);
 
-  // Drop the live Update resource when the panel unmounts / closes mid-check.
-  useEffect(() => {
-    return () => {
-      void pendingUpdate?.close().catch(() => {
-        /* ignore close races */
-      });
-    };
-  }, [pendingUpdate]);
-
-  const handleEpChange = async (value: string) => {
+  const handleEpChange = (ep: string) => {
     if (epLocked) return;
-    try {
-      await invokeSetEp(value);
-      setEpInStore(value);
-    } catch (err) {
-      console.error("set_ep failed", err);
-      showAppErrorNotice(err);
-    }
+    return invokeSetEp(ep)
+      .then(() => settingsStore.setState({ ep }))
+      .catch(reportFailure("set_ep"));
   };
 
-  const handlePickOutputDir = async () => {
+  const changeOutputDir = async (action: "pick" | "clear") => {
     try {
-      const picked = await invokePickOutputDir();
-      if (picked) {
-        setOutputDir(picked);
+      if (action === "clear") {
+        await invokeClearOutputDir();
+        settingsStore.setState({ outputDir: null });
+      } else {
+        const outputDir = await invokePickOutputDir();
+        if (outputDir) settingsStore.setState({ outputDir });
       }
     } catch (err) {
-      console.error("pick_output_dir failed", err);
-      showAppErrorNotice(err);
-    }
-  };
-
-  const handleClearOutputDir = async () => {
-    try {
-      await invokeClearOutputDir();
-      setOutputDir(null);
-    } catch (err) {
-      console.error("clear_output_dir failed", err);
-      showAppErrorNotice(err);
+      reportFailure(`${action}_output_dir`)(err);
     }
   };
 
   const handleBenchmark = async () => {
     if (epLocked) return;
     setLoading(true);
-    try {
-      const result = await invokeRunBenchmark();
-      setGpuInfo(result.gpu);
-      const config = await invokeGetConfig();
-      setEpInStore(config.execution_provider);
-    } catch (err) {
-      console.error("benchmark failed", err);
-      showAppErrorNotice(err);
-    } finally {
-      setLoading(false);
-    }
+    await runBenchmark().catch(reportFailure("benchmark"));
+    setLoading(false);
   };
 
-  const handleCheckForUpdates = async () => {
-    if (!canCheckForUpdates(updateStatus)) return;
-    setUpdateStatus("checking");
-    setUpdatePercent(null);
-    try {
-      if (pendingUpdate) {
-        await pendingUpdate.close().catch(() => undefined);
-        setPendingUpdate(null);
-      }
-      const result = await checkForUpdate();
-      if (result.status === "unavailable") {
+  // The panel owns the native update handle, even if the check finishes after unmount.
+  useEffect(() => {
+    if (!check) return;
+    let closed = false;
+    void check
+      .then((result) => {
+        if (closed) return;
+        if (result.status === "unavailable") {
+          setUpdateStatus("error");
+          showAppNotice(
+            formatUpdateCheckFailedCopy(
+              i18n.t("errors.updateUnavailable.body"),
+            ),
+            "warning",
+            "update_unavailable",
+          );
+        } else if (result.status === "up-to-date") {
+          setUpdateStatus(result.status);
+          showAppNotice(formatUpToDateCopy(), "info", "update_up_to_date");
+        } else {
+          setPendingUpdate(result.update);
+          setUpdateStatus(result.status);
+        }
+      })
+      .catch((err) => {
+        if (closed) return;
+        console.error("check for updates failed", err);
         setUpdateStatus("error");
-        showAppNotice(
-          formatUpdateCheckFailedCopy(t("errors.updateUnavailable.body")),
-          "warning",
-          "update_unavailable",
-        );
-        return;
-      }
-      if (result.status === "up-to-date") {
-        setUpdateVersion(null);
-        setPendingUpdate(null);
-        setUpdateStatus("up-to-date");
-        showAppNotice(formatUpToDateCopy(), "info", "update_up_to_date");
-        return;
-      }
-      setPendingUpdate(result.update);
-      setUpdateVersion(result.info.version);
-      setUpdateStatus("available");
-    } catch (err) {
-      console.error("check for updates failed", err);
-      setUpdateStatus("error");
-      const { code, message } = classifyUpdaterError(err, "check");
-      showAppErrorNotice(err, {
-        severity: "error",
-        copy: formatUpdateCheckFailedCopy(message),
-        code,
+        const { code, message } = classifyUpdaterError(err, "check");
+        showAppNotice(formatUpdateCheckFailedCopy(message), "error", code);
       });
-    }
+    return () => {
+      closed = true;
+      void check
+        .then((result) => {
+          if (result.status === "available") return result.update.close();
+        })
+        .catch(() => undefined);
+    };
+  }, [check, i18n]);
+
+  const handleCheckForUpdates = () => {
+    if (!canCheckForUpdates(updateStatus)) return;
+    setPendingUpdate(null);
+    setUpdatePercent(null);
+    setUpdateStatus("checking");
+    setCheck(checkForUpdate());
   };
 
   const handleInstallAndRestart = async () => {
-    if (
-      !pendingUpdate ||
-      updateStatus === "downloading" ||
-      updateStatus === "restarting" ||
-      updateStatus === "checking"
-    ) {
-      return;
-    }
-    const version = updateVersion ?? pendingUpdate.version;
+    if (!pendingUpdate || !canCheckForUpdates(updateStatus)) return;
+    const { version } = pendingUpdate;
     const confirmed = await ask(t("settings.installConfirm", { version }), {
       title: t("settings.installTitle"),
       kind: "info",
@@ -243,44 +203,18 @@ export function SettingsPanel({
       setUpdateStatus("available");
       setUpdatePercent(null);
       const { code, message } = classifyUpdaterError(err, "install");
-      showAppErrorNotice(err, {
-        severity: "error",
-        copy: formatUpdateInstallFailedCopy(message),
-        code,
-      });
+      showAppNotice(formatUpdateInstallFailedCopy(message), "error", code);
     }
   };
 
   const appVersion = runtimeInfo?.app_version;
   const epOptions = gpuInfo?.available_eps ?? [];
 
-  const updatePill = (() => {
-    switch (updateStatus) {
-      case "checking":
-        return { label: t("settings.pillChecking"), tone: "neutral" as const };
-      case "up-to-date":
-        return { label: t("settings.pillCurrent"), tone: "ok" as const };
-      case "available":
-        return { label: t("settings.pillReady"), tone: "accent" as const };
-      case "downloading":
-        return {
-          label:
-            updatePercent != null
-              ? `${updatePercent}%`
-              : t("settings.pillDownloading"),
-          tone: "accent" as const,
-        };
-      case "restarting":
-        return {
-          label: t("settings.pillRestarting"),
-          tone: "accent" as const,
-        };
-      case "error":
-        return { label: t("settings.pillFailed"), tone: "warn" as const };
-      default:
-        return { label: t("settings.pillStable"), tone: "neutral" as const };
-    }
-  })();
+  const [pillKey, tone] = UPDATE_PILLS[updateStatus];
+  const pillLabel =
+    updateStatus === "downloading" && updatePercent != null
+      ? `${updatePercent}%`
+      : t(pillKey);
 
   const updateCardSubLines = (() => {
     switch (updateStatus) {
@@ -350,9 +284,7 @@ export function SettingsPanel({
               type="button"
               className="settings-seg-btn"
               aria-pressed={theme === opt.value}
-              onClick={() => {
-                if (isTheme(opt.value)) setTheme(opt.value);
-              }}
+              onClick={() => settingsStore.setState({ theme: opt.value })}
             >
               {t(opt.labelKey)}
             </button>
@@ -389,7 +321,7 @@ export function SettingsPanel({
           <button
             type="button"
             className="settings-mini-bench"
-            onClick={() => void handleBenchmark()}
+            onClick={handleBenchmark}
             disabled={loading || epLocked}
             title={
               epLocked
@@ -445,7 +377,7 @@ export function SettingsPanel({
               className="settings-path-reset"
               aria-label={t("settings.resetOutputDirAria")}
               title={t("settings.resetOutputDirTitle")}
-              onClick={() => void handleClearOutputDir()}
+              onClick={() => void changeOutputDir("clear")}
             >
               {t("common.reset")}
             </button>
@@ -465,7 +397,7 @@ export function SettingsPanel({
                 ? t("settings.changeOutputDirAria", { path: outputDir })
                 : t("settings.chooseOutputDirAria")
             }
-            onClick={() => void handlePickOutputDir()}
+            onClick={() => void changeOutputDir("pick")}
           >
             {t("common.browse")}
           </button>
@@ -495,15 +427,15 @@ export function SettingsPanel({
                 ))}
               </div>
             </div>
-            <span className={`settings-status-pill tone-${updatePill.tone}`}>
+            <span className={`settings-status-pill tone-${tone}`}>
               <span className="settings-status-dot" aria-hidden="true" />
-              {updatePill.label}
+              {pillLabel}
             </span>
           </div>
           <div className="settings-update-actions">
             <button
               type="button"
-              onClick={() => void handleCheckForUpdates()}
+              onClick={handleCheckForUpdates}
               disabled={!canCheckForUpdates(updateStatus)}
             >
               {checkLabel}
@@ -512,7 +444,7 @@ export function SettingsPanel({
               <button
                 type="button"
                 className="btn-primary"
-                onClick={() => void handleInstallAndRestart()}
+                onClick={handleInstallAndRestart}
               >
                 {t("settings.installAndRestart")}
               </button>
@@ -520,13 +452,9 @@ export function SettingsPanel({
             {(updateStatus === "downloading" ||
               updateStatus === "restarting") && (
               <button type="button" disabled>
-                {updateStatus === "restarting"
-                  ? t("settings.pillRestarting")
-                  : updatePercent != null
-                    ? t("settings.downloadingPercent", {
-                        percent: updatePercent,
-                      })
-                    : t("settings.pillDownloading")}
+                {updateStatus === "downloading" && updatePercent != null
+                  ? t("settings.downloadingPercent", { percent: updatePercent })
+                  : pillLabel}
               </button>
             )}
           </div>

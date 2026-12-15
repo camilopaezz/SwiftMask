@@ -48,11 +48,9 @@ export type InferenceFallbackPayload = {
   to_ep: string;
 };
 
-const EVENT_PROGRESS = "inference:progress";
-const EVENT_DONE = "inference:done";
-const EVENT_ERROR = "inference:error";
-const EVENT_FALLBACK = "inference:fallback";
-const EVENT_MODEL_DOWNLOAD = "model:download";
+function listenPayload<T>(event: string, handler: (payload: T) => void) {
+  return tauriListen<T>(event, ({ payload }) => handler(payload));
+}
 
 /** A GPU provider the hardware suggests but that failed its startup check. */
 export type UnavailableEp = {
@@ -93,58 +91,33 @@ export type ModelDownloadPayload = {
   model_id: string;
   pct: number;
   /** `"download"` while streaming; `"verify"` while hashing. */
-  stage: "download" | "verify" | string;
+  stage: string;
 };
 
-export function invokeListModels(): Promise<ModelMeta[]> {
-  return tauriInvoke("list_models");
-}
+export const invokeListModels = () => tauriInvoke<ModelMeta[]>("list_models");
 
-export function invokeDownloadModel(modelId: string): Promise<void> {
-  return tauriInvoke("download_model", { modelId });
-}
+export const invokeDownloadModel = (modelId: string) =>
+  tauriInvoke<void>("download_model", { modelId });
 
-export function invokeCancelDownload(): Promise<void> {
-  return tauriInvoke("cancel_download");
-}
+export const invokeCancelDownload = () => tauriInvoke<void>("cancel_download");
 
-export function listenModelDownload(
-  handler: (payload: ModelDownloadPayload) => void,
-): Promise<() => void> {
-  return tauriListen<ModelDownloadPayload>(EVENT_MODEL_DOWNLOAD, (event) =>
-    handler(event.payload),
-  );
-}
+export const invokeDetectGpu = () => tauriInvoke<GpuInfo>("detect_gpu");
 
-export function invokeDetectGpu(): Promise<GpuInfo> {
-  return tauriInvoke("detect_gpu");
-}
+export const invokeRunBenchmark = () =>
+  tauriInvoke<BenchmarkResult>("run_benchmark");
 
-export function invokeRunBenchmark(): Promise<BenchmarkResult> {
-  return tauriInvoke("run_benchmark");
-}
+export const invokeSetEp = (ep: string) => tauriInvoke<void>("set_ep", { ep });
 
-export function invokeSetEp(ep: string): Promise<void> {
-  return tauriInvoke("set_ep", { ep });
-}
+export const invokeGetConfig = () => tauriInvoke<Config>("get_config");
 
-export function invokeGetConfig(): Promise<Config> {
-  return tauriInvoke("get_config");
-}
+export const invokeGetRuntimeInfo = () =>
+  tauriInvoke<RuntimeInfo>("get_runtime_info");
 
-export function invokeGetRuntimeInfo(): Promise<RuntimeInfo> {
-  return tauriInvoke("get_runtime_info");
-}
+export const invokeRemoveImageBackground = (args: ProcessingJob) =>
+  tauriInvoke<void>("remove_image_background", { args });
 
-export function invokeRemoveImageBackground(
-  args: ProcessingJob,
-): Promise<void> {
-  return tauriInvoke("remove_image_background", { args });
-}
-
-export function invokePickOutputDir(): Promise<string | null> {
-  return tauriInvoke("pick_output_dir");
-}
+export const invokePickOutputDir = () =>
+  tauriInvoke<string | null>("pick_output_dir");
 
 export type ClipboardImages = {
   paths: string[];
@@ -152,90 +125,66 @@ export type ClipboardImages = {
   default_output_dir: string | null;
 };
 
-export function invokeImportClipboardImages(): Promise<ClipboardImages> {
-  return tauriInvoke("import_clipboard_images");
-}
+export const invokeImportClipboardImages = () =>
+  tauriInvoke<ClipboardImages>("import_clipboard_images");
 
 /** Reset output directory to default (same folder as each input). */
-export function invokeClearOutputDir(): Promise<void> {
-  return tauriInvoke("clear_output_dir");
-}
+export const invokeClearOutputDir = () => tauriInvoke<void>("clear_output_dir");
 
-export function invokeCancelInference(jobId: string): Promise<void> {
-  return tauriInvoke("cancel_inference", { jobId });
-}
+export const invokeCancelInference = (jobId: string) =>
+  tauriInvoke<void>("cancel_inference", { jobId });
 
 /** Native path existence check (no frontend fs scope). */
-export function invokePathExists(path: string): Promise<boolean> {
-  return tauriInvoke("path_exists", { path });
-}
+export const invokePathExists = (path: string) =>
+  tauriInvoke<boolean>("path_exists", { path });
 
-export function invokePathIsDir(path: string): Promise<boolean> {
-  return tauriInvoke("path_is_dir", { path });
-}
+export const invokePathIsDir = (path: string) =>
+  tauriInvoke<boolean>("path_is_dir", { path });
 
-export function invokePickFolder(): Promise<string | null> {
-  return tauriInvoke("pick_folder");
-}
+export const invokePickFolder = () => tauriInvoke<string | null>("pick_folder");
 
-export function invokeListFolderImages(path: string): Promise<string[]> {
-  return tauriInvoke("list_folder_images", { path });
-}
+export const invokeListFolderImages = (path: string) =>
+  tauriInvoke<string[]>("list_folder_images", { path });
 
-export function invokeEnsureDir(path: string): Promise<void> {
-  return tauriInvoke("ensure_dir", { path });
-}
+export const invokeEnsureDir = (path: string) =>
+  tauriInvoke<void>("ensure_dir", { path });
 
-export function invokeWatchFolderStart(path: string): Promise<void> {
-  return tauriInvoke("watch_folder_start", { path });
-}
+export const invokeWatchFolderStart = (path: string) =>
+  tauriInvoke<void>("watch_folder_start", { path });
 
-export function invokeWatchFolderStop(): Promise<void> {
-  return tauriInvoke("watch_folder_stop");
-}
+export const invokeWatchFolderStop = () =>
+  tauriInvoke<void>("watch_folder_stop");
 
-const EVENT_FOLDER_READY = "folder:ready";
+export type FolderReadyPayload = { path: string };
 
-export type FolderReadyPayload = {
-  path: string;
+export const listenFolderReady = (
+  handler: (payload: FolderReadyPayload) => void,
+) => listenPayload("folder:ready", handler);
+export const listenModelDownload = (
+  handler: (payload: ModelDownloadPayload) => void,
+) => listenPayload("model:download", handler);
+
+export type InferenceHandlers = {
+  progress: (event: InferenceProgressPayload) => void;
+  done: (event: InferenceDonePayload) => void;
+  error: (event: InferenceErrorPayload) => void;
+  fallback: (event: InferenceFallbackPayload) => void;
 };
 
-export function listenFolderReady(
-  handler: (payload: FolderReadyPayload) => void,
-): Promise<() => void> {
-  return tauriListen<FolderReadyPayload>(EVENT_FOLDER_READY, (event) =>
-    handler(event.payload),
-  );
-}
-
-export function listenInferenceProgress(
-  handler: (payload: InferenceProgressPayload) => void,
-): Promise<() => void> {
-  return tauriListen<InferenceProgressPayload>(EVENT_PROGRESS, (event) =>
-    handler(event.payload),
-  );
-}
-
-export function listenInferenceDone(
-  handler: (payload: InferenceDonePayload) => void,
-): Promise<() => void> {
-  return tauriListen<InferenceDonePayload>(EVENT_DONE, (event) =>
-    handler(event.payload),
-  );
-}
-
-export function listenInferenceError(
-  handler: (payload: InferenceErrorPayload) => void,
-): Promise<() => void> {
-  return tauriListen<InferenceErrorPayload>(EVENT_ERROR, (event) =>
-    handler(event.payload),
-  );
-}
-
-export function listenInferenceFallback(
-  handler: (payload: InferenceFallbackPayload) => void,
-): Promise<() => void> {
-  return tauriListen<InferenceFallbackPayload>(EVENT_FALLBACK, (event) =>
-    handler(event.payload),
-  );
+/** The caller can start work once all four subscriptions are installed. */
+export async function listenInference(handlers: InferenceHandlers) {
+  const unsubs: Array<() => void> = [];
+  const stop = () => {
+    for (const unsubscribe of unsubs.splice(0)) unsubscribe();
+  };
+  try {
+    unsubs.push(await listenPayload("inference:progress", handlers.progress));
+    unsubs.push(await listenPayload("inference:done", handlers.done));
+    unsubs.push(await listenPayload("inference:error", handlers.error));
+    unsubs.push(await listenPayload("inference:fallback", handlers.fallback));
+    return stop;
+  } catch (error) {
+    stop();
+    throw error;
+  }
 }

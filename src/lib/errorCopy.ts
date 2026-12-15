@@ -92,66 +92,22 @@ export function formatUnavailableEp(ep: string, kind: string): string {
   return i18n.t("settings.epUnavailable.line", { ep: epLabel(ep), hint });
 }
 
-/** First-run GPU/benchmark soft-degrade (app continues on CPU). */
-export function formatFirstRunGpuDegradeNotice(): ErrorCopy {
+function notice(key: string, detail?: string, version?: string): ErrorCopy {
   return {
-    title: i18n.t("errors.firstRunGpu.title"),
-    body: i18n.t("errors.firstRunGpu.body"),
+    title: i18n.t(`errors.${key}.title`, { version }),
+    body: detail || i18n.t(`errors.${key}.body`),
   };
 }
 
-/** First-run / catalog list_models soft-degrade (Process stays blocked). */
-export function formatModelsUnavailableNotice(): ErrorCopy {
-  return {
-    title: i18n.t("errors.modelsUnavailable.title"),
-    body: i18n.t("errors.modelsUnavailable.body"),
-  };
-}
-
-/** Cancel download invoke failed after UI already cleared the transfer. */
-export function formatDownloadCancelUnconfirmedNotice(): ErrorCopy {
-  return {
-    title: i18n.t("errors.downloadCancelUnconfirmed.title"),
-    body: i18n.t("errors.downloadCancelUnconfirmed.body"),
-  };
-}
-
-/** Reveal-in-folder failed (opener plugin). */
-export function formatRevealFailedNotice(): ErrorCopy {
-  return {
-    title: i18n.t("errors.revealFailed.title"),
-    body: i18n.t("errors.revealFailed.body"),
-  };
-}
-
-/** Signed updater: a newer stable build is available (startup / Settings). */
-export function formatUpdateAvailableNotice(version: string): ErrorCopy {
-  return {
-    title: i18n.t("errors.updateAvailable.title", { version }),
-    body: i18n.t("errors.updateAvailable.body"),
-  };
-}
-
-/** Signed updater: check found no newer release. */
-export function formatUpToDateCopy(): ErrorCopy {
-  return {
-    title: i18n.t("errors.upToDate.title"),
-    body: i18n.t("errors.upToDate.body"),
-  };
-}
-
-/** Signed updater: manual check failed (surface to user). */
-export function formatUpdateCheckFailedCopy(detail?: string): ErrorCopy {
-  return {
-    title: i18n.t("errors.updateCheckFailed.title"),
-    body: detail || i18n.t("errors.updateCheckFailed.body"),
-  };
-}
-
-/** Signed updater: download/install failed. */
-export function formatUpdateInstallFailedCopy(detail?: string): ErrorCopy {
-  return {
-    title: i18n.t("errors.updateInstallFailed.title"),
-    body: detail || i18n.t("errors.updateInstallFailed.body"),
-  };
-}
+export const formatFirstRunGpuDegradeNotice = () => notice("firstRunGpu");
+export const formatModelsUnavailableNotice = () => notice("modelsUnavailable");
+export const formatDownloadCancelUnconfirmedNotice = () =>
+  notice("downloadCancelUnconfirmed");
+export const formatRevealFailedNotice = () => notice("revealFailed");
+export const formatUpToDateCopy = () => notice("upToDate");
+export const formatUpdateAvailableNotice = (version: string) =>
+  notice("updateAvailable", undefined, version);
+export const formatUpdateCheckFailedCopy = (detail?: string) =>
+  notice("updateCheckFailed", detail);
+export const formatUpdateInstallFailedCopy = (detail?: string) =>
+  notice("updateInstallFailed", detail);

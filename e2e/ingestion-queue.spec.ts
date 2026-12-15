@@ -1,12 +1,14 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 import {
   boot,
+  commandArgs,
   E2E_FIXTURE_PATH,
   emitMockEvent,
+  expectCommand,
   injectDrop,
   installMock,
+  jobMatching,
   type MockOverrides,
-  mockCalls,
 } from "./helpers";
 
 const PATH_A = "/swiftmask/e2e/fixtures/alpha.png";
@@ -26,8 +28,8 @@ function folderMock(extra?: MockOverrides): MockOverrides {
   };
 }
 
-function removeBgCalls(calls: Awaited<ReturnType<typeof mockCalls>>) {
-  return calls.filter((c) => c.cmd === "remove_image_background");
+function jobs(page: Page) {
+  return commandArgs(page, "remove_image_background");
 }
 
 test.describe("ingestion and queue", () => {
@@ -47,16 +49,10 @@ test.describe("ingestion and queue", () => {
     await page.getByRole("button", { name: /process/i }).click();
 
     await expect
-      .poll(
-        async () => {
-          const inf = removeBgCalls(await mockCalls(page));
-          return inf.map((c) => JSON.stringify(c.args));
-        },
-        { timeout: 10_000 },
-      )
+      .poll(() => jobs(page), { timeout: 10_000 })
       .toEqual([
-        expect.stringContaining(PATH_A),
-        expect.stringContaining(PATH_B),
+        jobMatching({ inputPath: PATH_A }),
+        jobMatching({ inputPath: PATH_B }),
       ]);
 
     await expect(page.getByTestId("app-notice")).toContainText(/2 succeeded/i, {
@@ -81,32 +77,18 @@ test.describe("ingestion and queue", () => {
 
     await page.getByRole("button", { name: /process/i }).click();
 
-    await expect
-      .poll(
-        async () => {
-          const calls = await mockCalls(page);
-          return calls.some(
-            (c) =>
-              c.cmd === "ensure_dir" &&
-              JSON.stringify(c.args).includes(FOLDER_NOBG),
-          );
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+    await expectCommand(page, "ensure_dir", { path: FOLDER_NOBG });
 
     await expect
-      .poll(
-        async () => {
-          const inf = removeBgCalls(await mockCalls(page));
-          return (
-            inf.length === 2 &&
-            inf.every((c) => JSON.stringify(c.args).includes(`${FOLDER_NOBG}/`))
-          );
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+      .poll(() => jobs(page), { timeout: 10_000 })
+      .toEqual(
+        FOLDER_IMAGES.map((inputPath) =>
+          jobMatching({
+            inputPath,
+            outputPath: expect.stringContaining(`${FOLDER_NOBG}/`),
+          }),
+        ),
+      );
 
     await expect(page.getByTestId("app-notice")).toContainText(/2 succeeded/i, {
       timeout: 10_000,
@@ -129,11 +111,7 @@ test.describe("ingestion and queue", () => {
 
     await page.getByRole("button", { name: /process/i }).click();
 
-    await expect
-      .poll(async () => removeBgCalls(await mockCalls(page)).length, {
-        timeout: 10_000,
-      })
-      .toBe(1);
+    await expect.poll(() => jobs(page), { timeout: 10_000 }).toHaveLength(1);
   });
 
   test("batch overwrite Skip existing only runs missing outputs", async ({
@@ -150,14 +128,8 @@ test.describe("ingestion and queue", () => {
     await page.getByRole("button", { name: /process/i }).click();
 
     await expect
-      .poll(
-        async () => {
-          const inf = removeBgCalls(await mockCalls(page));
-          return inf.map((c) => JSON.stringify(c.args));
-        },
-        { timeout: 10_000 },
-      )
-      .toEqual([expect.stringContaining(PATH_B)]);
+      .poll(() => jobs(page), { timeout: 10_000 })
+      .toEqual([jobMatching({ inputPath: PATH_B })]);
 
     await expect(page.locator(".queue-status.done")).toHaveCount(2, {
       timeout: 10_000,
@@ -186,54 +158,37 @@ test.describe("ingestion and queue", () => {
     await page.locator(".watch-toggle").click();
     await expect(watch).toBeChecked();
 
-    await expect
-      .poll(async () => {
-        const calls = await mockCalls(page);
-        return calls.some((c) => c.cmd === "watch_folder_start");
-      })
-      .toBe(true);
+    await expectCommand(page, "watch_folder_start");
 
     await emitMockEvent(page, "folder:ready", { path: WATCH_A });
     await expect(page.locator(".queue-row")).toHaveCount(3);
-    expect(removeBgCalls(await mockCalls(page))).toHaveLength(0);
+    expect(await jobs(page)).toHaveLength(0);
 
     await page.getByRole("button", { name: /process/i }).click();
     await expect(page.getByTestId("app-notice")).toContainText(/3 succeeded/i, {
       timeout: 10_000,
     });
-    expect(removeBgCalls(await mockCalls(page))).toHaveLength(3);
+    expect(await jobs(page)).toHaveLength(3);
 
-    const messagesBefore = (await mockCalls(page)).filter(
-      (c) => c.cmd === "dialog.message",
-    ).length;
+    const messagesBefore = (await commandArgs(page, "dialog.message")).length;
 
     await emitMockEvent(page, "folder:ready", { path: WATCH_B });
 
     await expect
-      .poll(
-        async () => {
-          const inf = removeBgCalls(await mockCalls(page));
-          return (
-            inf.length === 4 && JSON.stringify(inf[3]?.args).includes(WATCH_B)
-          );
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+      .poll(() => jobs(page), { timeout: 10_000 })
+      .toEqual([
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        jobMatching({ inputPath: WATCH_B }),
+      ]);
 
-    const messagesAfter = (await mockCalls(page)).filter(
-      (c) => c.cmd === "dialog.message",
-    ).length;
+    const messagesAfter = (await commandArgs(page, "dialog.message")).length;
     expect(messagesAfter).toBe(messagesBefore);
 
     await page.locator(".watch-toggle").click();
     await expect(watch).not.toBeChecked();
-    await expect
-      .poll(async () => {
-        const calls = await mockCalls(page);
-        return calls.some((c) => c.cmd === "watch_folder_stop");
-      })
-      .toBe(true);
+    await expectCommand(page, "watch_folder_stop");
   });
 
   test("queue row select switches preview; Clear completed prunes done rows", async ({
@@ -283,16 +238,7 @@ test.describe("ingestion and queue", () => {
 
     const expectedOutput =
       "/swiftmask/e2e/output/sample-nobg-isnet-general-use.png";
-    await expect
-      .poll(async () => {
-        const calls = await mockCalls(page);
-        return calls.some(
-          (c) =>
-            c.cmd === "revealItemInDir" &&
-            JSON.stringify(c.args).includes(expectedOutput),
-        );
-      })
-      .toBe(true);
+    await expectCommand(page, "revealItemInDir", expectedOutput);
   });
 
   test("Ctrl+Shift+O opens folder path into queue", async ({ page }) => {

@@ -54,13 +54,11 @@
   --_dark-fg: var(--floral-white);
   --_dark-fg-muted: var(--dust-grey);
   --_dark-border: color-mix(in srgb, var(--floral-white) 14%, transparent);
-  --_dark-accent: var(--spicy-paprika);
   --_dark-accent-hover: color-mix(
     in srgb,
     var(--floral-white) 22%,
     var(--spicy-paprika)
   );
-  --_dark-accent-fg: var(--floral-white);
   /* Saturated red on dark chrome — not the light salmon that read as pink. */
   --_dark-danger: #ef4444;
   --_dark-warn: #c9a86c;
@@ -169,9 +167,7 @@
     --fg: var(--_dark-fg);
     --fg-muted: var(--_dark-fg-muted);
     --border: var(--_dark-border);
-    --accent: var(--_dark-accent);
     --accent-hover: var(--_dark-accent-hover);
-    --accent-fg: var(--_dark-accent-fg);
     --danger: var(--_dark-danger);
     --warn: var(--_dark-warn);
     --shadow: var(--_dark-shadow);
@@ -190,9 +186,7 @@
   --fg: var(--_dark-fg);
   --fg-muted: var(--_dark-fg-muted);
   --border: var(--_dark-border);
-  --accent: var(--_dark-accent);
   --accent-hover: var(--_dark-accent-hover);
-  --accent-fg: var(--_dark-accent-fg);
   --danger: var(--_dark-danger);
   --warn: var(--_dark-warn);
   --shadow: var(--_dark-shadow);
@@ -465,20 +459,32 @@ button.btn-icon {
   app-region: no-drag;
 }
 
-.titlebar-icon-wrap {
+.titlebar-icon-wrap,
+.queue-row-icon,
+.queue-status-icon,
+.queue-status {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  pointer-events: none;
   line-height: 0;
 }
 
-.titlebar-icon-wrap .titlebar-icon,
-.titlebar-icon {
+.titlebar-icon-wrap,
+.queue-row-icon {
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.titlebar-icon,
+.queue-status-icon .queue-icon,
+.queue-row-icon .queue-icon {
   display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.titlebar-icon-wrap,
+.queue-status {
   width: 16px;
   height: 16px;
 }
@@ -692,7 +698,8 @@ button.titlebar-close:hover:not(:disabled) {
   cursor: not-allowed;
 }
 
-.watch-toggle input {
+.watch-toggle input,
+.mode-seg-btn input {
   position: absolute;
   opacity: 0;
   width: 1px;
@@ -817,15 +824,6 @@ button.titlebar-close:hover:not(:disabled) {
     color var(--duration-fast) var(--ease-out),
     background-color var(--duration-fast) var(--ease-out),
     opacity var(--duration-fast) var(--ease-out);
-}
-
-.mode-seg-btn input {
-  position: absolute;
-  opacity: 0;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  pointer-events: none;
 }
 
 .mode-seg-btn:hover:not(:has(input:disabled)) {
@@ -1005,7 +1003,6 @@ button.mode-detail-download:disabled {
 }
 
 /* ── App notice (shared error/warning banner) ───────────── */
-/* Placed via app-shell.has-notice grid area "notice" (preview column only). */
 
 /* Collapse wrapper owns the grid slot; .app-notice is the visible bar. */
 .app-notice-collapse {
@@ -1378,10 +1375,6 @@ button.mode-detail-download:disabled {
   border-color: color-mix(in srgb, var(--danger) 35%, transparent);
 }
 
-.queue-status {
-  transition: color var(--duration-normal) var(--ease-out);
-}
-
 .queue-status.done {
   color: #4ade80;
 }
@@ -1395,20 +1388,10 @@ button.mode-detail-download:disabled {
 }
 
 .queue-status-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
   width: 14px;
   height: 14px;
-  line-height: 0;
   /* Done/failed marks pop in when a row finishes. */
   animation: pop-in var(--duration-slow) var(--ease-spring);
-}
-
-.queue-status-icon .queue-icon {
-  display: block;
-  width: 14px;
-  height: 14px;
 }
 
 .queue-status-dot {
@@ -1447,9 +1430,6 @@ button.mode-detail-download:disabled {
   border-radius: 999px;
   background: color-mix(in srgb, var(--fg-muted) 20%, transparent);
   overflow: hidden;
-}
-
-.queue-progress {
   animation: fade-in var(--duration-normal) var(--ease-out);
 }
 
@@ -1484,18 +1464,6 @@ button.mode-detail-download:disabled {
 }
 
 .queue-row-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  pointer-events: none;
-  line-height: 0;
-}
-
-.queue-row-icon .queue-icon {
-  display: block;
   width: 12px;
   height: 12px;
 }
@@ -1594,13 +1562,8 @@ button.mode-detail-download:disabled {
 }
 
 .queue-status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
+  transition: color var(--duration-normal) var(--ease-out);
   color: var(--fg-muted);
-  line-height: 0;
 }
 
 .queue-name {
@@ -1750,15 +1713,8 @@ button.mode-detail-download:disabled {
   animation-fill-mode: backwards;
 }
 
-/* Before AR is known, fall back to intrinsic image sizing. */
-.preview-image-frame-fallback {
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: 100%;
-}
-
-.preview-image-frame img {
+.preview-image-frame img,
+.compare-img {
   display: block;
   width: 100%;
   height: 100%;
@@ -1768,11 +1724,16 @@ button.mode-detail-download:disabled {
   pointer-events: none;
 }
 
+/* Use intrinsic sizing until the aspect ratio is known. */
+.preview-image-frame-fallback,
 .preview-image-frame-fallback img {
   width: auto;
   height: auto;
   max-width: 100%;
   max-height: 100%;
+}
+
+.preview-image-frame-fallback img {
   object-fit: contain;
 }
 
@@ -1800,16 +1761,9 @@ button.mode-detail-download:disabled {
 .compare-img {
   position: absolute;
   inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
   max-width: none;
   max-height: none;
-  object-fit: fill;
-  user-select: none;
   -webkit-user-select: none;
-  -webkit-user-drag: none;
-  pointer-events: none;
 }
 
 .compare-img-after {
@@ -1893,16 +1847,17 @@ body.is-slider-dragging * {
   cursor: col-resize !important;
 }
 
-/* ── Settings modal ────────────────────────────────────── */
-
-.modal-backdrop {
+/* Settings, downloads and license confirmation share the same enter/exit motion. */
+.modal-backdrop,
+.download-modal-backdrop,
+.nc-license-modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(0, 0, 0, 0.5);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 200;
+  z-index: 250;
   padding: 24px;
   opacity: 0;
   pointer-events: none;
@@ -1911,31 +1866,46 @@ body.is-slider-dragging * {
   transition: opacity var(--duration-fast) var(--ease-in);
 }
 
-.modal-backdrop.is-open {
+.modal-backdrop {
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 200;
+}
+
+.modal-backdrop.is-open,
+.download-modal-backdrop.is-open,
+.nc-license-modal-backdrop.is-open {
   opacity: 1;
   pointer-events: auto;
   transition: opacity var(--duration-normal) var(--ease-out);
 }
 
-.modal-card {
+.modal-card,
+.download-modal-card,
+.nc-license-modal-card {
   width: min(420px, 100%);
-  max-height: min(80vh, 640px);
-  overflow: auto;
-  padding: 20px;
+  padding: 24px;
   border-radius: 12px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   box-shadow: var(--shadow);
   color: var(--fg);
   opacity: 0;
-  /* Slide only — scale was fighting WebKit compositing and read as choppy. */
-  transform: translateY(6px);
+  transform: translateY(8px);
   transition:
     opacity var(--duration-fast) var(--ease-in),
     transform var(--duration-fast) var(--ease-in);
 }
 
-.modal-card.is-open {
+.modal-card {
+  max-height: min(80vh, 640px);
+  overflow: auto;
+  padding: 20px;
+  transform: translateY(6px);
+}
+
+.modal-card.is-open,
+.download-modal-card.is-open,
+.nc-license-modal-card.is-open {
   opacity: 1;
   transform: translateY(0);
   /* Slight fade lag (same idea as queue drawer body) so motion leads opacity. */
@@ -2070,17 +2040,22 @@ body.is-slider-dragging * {
 .link-button {
   appearance: none;
   background: none;
-  border: none;
-  padding: 0;
   margin: 0;
   font: inherit;
+}
+
+.link-button,
+.settings-about-link {
+  border: none;
+  padding: 0;
   color: var(--accent, var(--fg-muted));
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
 }
 
-.link-button:hover {
+.link-button:hover,
+.settings-about-link:hover {
   color: var(--fg);
 }
 
@@ -2109,18 +2084,8 @@ body.is-slider-dragging * {
 
 .settings-about-link {
   background: transparent;
-  border: none;
-  padding: 0;
-  color: var(--accent, var(--fg-muted));
   font-size: 0.85rem;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
   text-align: left;
-}
-
-.settings-about-link:hover {
-  color: var(--fg);
 }
 
 /* Theme segmented control (V2) */
@@ -2579,50 +2544,12 @@ body.is-slider-dragging * {
   animation: fade-in var(--duration-normal) var(--ease-out) 150ms backwards;
 }
 
-.download-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 250;
-  padding: 24px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast) var(--ease-in);
-}
-
-.download-modal-backdrop.is-open {
-  opacity: 1;
-  pointer-events: auto;
-  transition: opacity var(--duration-normal) var(--ease-out);
-}
-
 .download-modal-card {
   width: min(320px, 100%);
-  padding: 24px;
-  border-radius: 12px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  color: var(--fg);
-  opacity: 0;
-  transform: translateY(8px);
-  transition:
-    opacity var(--duration-fast) var(--ease-in),
-    transform var(--duration-fast) var(--ease-in);
 }
 
-.download-modal-card.is-open {
-  opacity: 1;
-  transform: translateY(0);
-  transition:
-    opacity var(--duration-normal) var(--ease-out) 30ms,
-    transform var(--duration-normal) var(--ease-out);
-}
-
-.download-modal-card h3 {
+.download-modal-card h3,
+.nc-license-modal-card h3 {
   margin: 0 0 12px;
   font-size: 1rem;
 }
@@ -2640,51 +2567,7 @@ body.is-slider-dragging * {
 }
 
 .nc-license-modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
   z-index: 260;
-  padding: 24px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--duration-fast) var(--ease-in);
-}
-
-.nc-license-modal-backdrop.is-open {
-  opacity: 1;
-  pointer-events: auto;
-  transition: opacity var(--duration-normal) var(--ease-out);
-}
-
-.nc-license-modal-card {
-  width: min(420px, 100%);
-  padding: 24px;
-  border-radius: 12px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
-  color: var(--fg);
-  opacity: 0;
-  transform: translateY(8px);
-  transition:
-    opacity var(--duration-fast) var(--ease-in),
-    transform var(--duration-fast) var(--ease-in);
-}
-
-.nc-license-modal-card.is-open {
-  opacity: 1;
-  transform: translateY(0);
-  transition:
-    opacity var(--duration-normal) var(--ease-out) 30ms,
-    transform var(--duration-normal) var(--ease-out);
-}
-
-.nc-license-modal-card h3 {
-  margin: 0 0 12px;
-  font-size: 1rem;
 }
 
 .nc-license-modal-summary,

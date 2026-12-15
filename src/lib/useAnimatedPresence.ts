@@ -1,30 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 const ANIMATION_DURATION_MS = 220;
 
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const motionQuery = globalThis.matchMedia?.("(prefers-reduced-motion: reduce)");
 
-function reducedMotionQuery(): MediaQueryList | null {
-  // jsdom (unit tests) has no matchMedia.
-  if (typeof window === "undefined" || !window.matchMedia) return null;
-  return window.matchMedia(REDUCED_MOTION_QUERY);
+function subscribeMotion(onChange: () => void) {
+  motionQuery?.addEventListener("change", onChange);
+  return () => motionQuery?.removeEventListener("change", onChange);
 }
 
-/** True while the OS asks for reduced motion; follows live changes. */
-export function useReducedMotion(): boolean {
-  const [reduced, setReduced] = useState(
-    () => reducedMotionQuery()?.matches ?? false,
+export function useReducedMotion() {
+  return useSyncExternalStore(
+    subscribeMotion,
+    () => motionQuery?.matches ?? false,
+    () => false,
   );
-
-  useEffect(() => {
-    const mq = reducedMotionQuery();
-    if (!mq) return;
-    const onChange = () => setReduced(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
-
-  return reduced;
 }
 
 type AnimatedPresence = {
@@ -102,6 +92,6 @@ export function usePresentValue<T>(
   const visible = value !== null && value !== undefined && value !== false;
   const presence = useAnimatedPresence(visible, duration);
   const lastRef = useRef<T | null>(null);
-  if (visible) lastRef.current = value as T;
-  return { ...presence, value: visible ? (value as T) : lastRef.current };
+  if (visible) lastRef.current = value;
+  return { ...presence, value: lastRef.current };
 }

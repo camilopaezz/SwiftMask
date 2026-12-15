@@ -5,10 +5,6 @@ import {
   shortcutContextEnabled,
 } from "./keyboardShortcuts";
 
-function keyEvent(init: KeyboardEventInit): KeyboardEvent {
-  return new KeyboardEvent("keydown", init);
-}
-
 const enabledCtx = {
   enabled: true,
   isProcessing: false,
@@ -17,36 +13,20 @@ const enabledCtx = {
 };
 
 describe("keyboardShortcuts", () => {
-  describe("matchShortcutKey", () => {
-    it("maps Ctrl+O, Ctrl+Shift+O, Ctrl+Enter, and Escape", () => {
-      expect(matchShortcutKey(keyEvent({ key: "o", ctrlKey: true }))).toBe(
-        "open",
-      );
-      expect(
-        matchShortcutKey(keyEvent({ key: "O", ctrlKey: true, shiftKey: true })),
-      ).toBe("openFolder");
-      expect(matchShortcutKey(keyEvent({ key: "Enter", ctrlKey: true }))).toBe(
-        "process",
-      );
-      expect(matchShortcutKey(keyEvent({ key: "Escape" }))).toBe("cancel");
-      expect(matchShortcutKey(keyEvent({ key: "v", ctrlKey: true }))).toBe(
-        "paste",
-      );
-    });
-
-    it("ignores unrelated keys", () => {
-      expect(matchShortcutKey(keyEvent({ key: "Enter" }))).toBeNull();
-      expect(matchShortcutKey(keyEvent({ key: "o" }))).toBeNull();
-      expect(
-        matchShortcutKey(keyEvent({ key: "p", ctrlKey: true })),
-      ).toBeNull();
-      expect(
-        matchShortcutKey(keyEvent({ key: "v", ctrlKey: true, shiftKey: true })),
-      ).toBeNull();
-      expect(
-        matchShortcutKey(keyEvent({ key: "v", ctrlKey: true, altKey: true })),
-      ).toBeNull();
-    });
+  it.each([
+    [{ key: "o", ctrlKey: true }, "open"],
+    [{ key: "O", ctrlKey: true, shiftKey: true }, "openFolder"],
+    [{ key: "Enter", ctrlKey: true }, "process"],
+    [{ key: "Escape" }, "cancel"],
+    [{ key: "v", ctrlKey: true }, "paste"],
+    [{ key: "v", metaKey: true }, "paste"],
+    [{ key: "Enter" }, null],
+    [{ key: "o" }, null],
+    [{ key: "p", ctrlKey: true }, null],
+    [{ key: "v", ctrlKey: true, shiftKey: true }, null],
+    [{ key: "v", ctrlKey: true, altKey: true }, null],
+  ] as const)("maps %j to %s", (init, action) => {
+    expect(matchShortcutKey(new KeyboardEvent("keydown", init))).toBe(action);
   });
 
   describe("resolveShortcutAction", () => {
@@ -80,48 +60,18 @@ describe("keyboardShortcuts", () => {
     });
   });
 
-  describe("shortcutContextEnabled", () => {
-    it("is false during blockers and modals", () => {
-      expect(
-        shortcutContextEnabled({
-          ready: true,
-          firstRun: false,
-          settingsOpen: false,
-          modalBlocksShortcuts: false,
-        }),
-      ).toBe(true);
-      expect(
-        shortcutContextEnabled({
-          ready: false,
-          firstRun: false,
-          settingsOpen: false,
-          modalBlocksShortcuts: false,
-        }),
-      ).toBe(false);
-      expect(
-        shortcutContextEnabled({
-          ready: true,
-          firstRun: true,
-          settingsOpen: false,
-          modalBlocksShortcuts: false,
-        }),
-      ).toBe(false);
-      expect(
-        shortcutContextEnabled({
-          ready: true,
-          firstRun: false,
-          settingsOpen: true,
-          modalBlocksShortcuts: false,
-        }),
-      ).toBe(false);
-      expect(
-        shortcutContextEnabled({
-          ready: true,
-          firstRun: false,
-          settingsOpen: false,
-          modalBlocksShortcuts: true,
-        }),
-      ).toBe(false);
-    });
+  it("only enables shortcuts once ready and outside blockers and modals", () => {
+    const enabled = {
+      ready: true,
+      firstRun: false,
+      settingsOpen: false,
+      modalBlocksShortcuts: false,
+    };
+    expect(shortcutContextEnabled(enabled)).toBe(true);
+    for (const [flag, value] of Object.entries(enabled)) {
+      expect(shortcutContextEnabled({ ...enabled, [flag]: !value }), flag).toBe(
+        false,
+      );
+    }
   });
 });

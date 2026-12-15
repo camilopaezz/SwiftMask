@@ -2,10 +2,12 @@ import { expect, test } from "@playwright/test";
 import {
   boot,
   bootAndLoadFixture,
+  commandArgs,
   E2E_FIXTURE_PATH,
+  expectCommand,
   injectDrop,
   installMock,
-  mockCalls,
+  jobMatching,
 } from "./helpers";
 
 test.describe("SwiftMask", () => {
@@ -25,19 +27,11 @@ test.describe("SwiftMask", () => {
     // invokeRemoveImageBackground -> tauriInvoke("remove_image_background")
     await page.getByRole("button", { name: /process/i }).click();
 
-    await expect
-      .poll(
-        async () => {
-          const calls = await mockCalls(page);
-          return calls.some(
-            (call) =>
-              call.cmd === "remove_image_background" &&
-              JSON.stringify(call.args).includes(expectedOutputPath),
-          );
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+    await expectCommand(
+      page,
+      "remove_image_background",
+      jobMatching({ outputPath: expectedOutputPath }),
+    );
 
     // Queue path: finish notice + row marked done (no single-image "Done" label).
     await expect(page.getByTestId("app-notice")).toContainText(/1 succeeded/i, {
@@ -64,19 +58,11 @@ test.describe("SwiftMask", () => {
 
     await page.keyboard.press("Control+Enter");
 
-    await expect
-      .poll(
-        async () => {
-          const calls = await mockCalls(page);
-          return calls.some(
-            (call) =>
-              call.cmd === "remove_image_background" &&
-              JSON.stringify(call.args).includes(expectedOutputPath),
-          );
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+    await expectCommand(
+      page,
+      "remove_image_background",
+      jobMatching({ outputPath: expectedOutputPath }),
+    );
   });
 
   test("Escape cancels while processing", async ({ page }) => {
@@ -89,15 +75,7 @@ test.describe("SwiftMask", () => {
 
     await page.keyboard.press("Escape");
 
-    await expect
-      .poll(
-        async () => {
-          const calls = await mockCalls(page);
-          return calls.some((call) => call.cmd === "cancel_inference");
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+    await expectCommand(page, "cancel_inference");
   });
 
   test("NC license modal gates first RMBG download", async ({ page }) => {
@@ -222,16 +200,9 @@ test.describe("SwiftMask", () => {
       page.getByRole("heading", { name: "Settings", exact: true }),
     ).toBeVisible();
 
-    await expect
-      .poll(async () => {
-        const calls = await mockCalls(page);
-        return calls.filter((c) => c.cmd === "detect_gpu").length;
-      })
-      .toBeGreaterThan(0);
+    await expectCommand(page, "detect_gpu");
 
-    const gpuAfterOpen = (await mockCalls(page)).filter(
-      (c) => c.cmd === "detect_gpu",
-    ).length;
+    const gpuAfterOpen = (await commandArgs(page, "detect_gpu")).length;
 
     await page.getByRole("button", { name: "About & licenses" }).click();
     await expect(
@@ -255,9 +226,8 @@ test.describe("SwiftMask", () => {
       page.getByRole("button", { name: "About & licenses" }),
     ).toBeFocused();
 
-    const gpuAfterAboutRoundTrip = (await mockCalls(page)).filter(
-      (c) => c.cmd === "detect_gpu",
-    ).length;
+    const gpuAfterAboutRoundTrip = (await commandArgs(page, "detect_gpu"))
+      .length;
     expect(gpuAfterAboutRoundTrip).toBe(gpuAfterOpen);
 
     await page.keyboard.press("Escape");

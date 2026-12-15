@@ -1,22 +1,14 @@
-import { useStore } from "zustand/react";
-import { createStore } from "zustand/vanilla";
-import { baseName } from "../lib/path";
+import { create } from "zustand";
+import type { AppErrorPayload } from "../lib/parseAppError";
+import type { ImageItem } from "./imageStore";
+
+export { baseName as fileNameFromPath } from "../lib/path";
 
 export type QueueItemStatus = "pending" | "processing" | "done" | "failed";
 
-export type QueueItemError = {
-  code: string;
-  message: string;
-};
-
-export type QueueItem = {
-  id: string;
-  inputPath: string;
+export type QueueItem = Omit<ImageItem, "status" | "outputPath"> & {
   outputPath: string;
   status: QueueItemStatus;
-  progress: number;
-  stage: string | null;
-  error: QueueItemError | null;
   /** Active inference job id while processing. */
   jobId: string | null;
   /**
@@ -29,8 +21,6 @@ export type QueueItem = {
    * user hits Process (which drains all pending).
    */
   fromWatch?: boolean;
-  /** Native fallback output directory attached to pasted clipboard pixels. */
-  defaultOutputDir?: string | null;
 };
 
 export type QueueSource =
@@ -65,55 +55,57 @@ export type QueueActions = {
   setCancelRequested: (cancel: boolean) => void;
   patchItem: (id: string, patch: Partial<QueueItem>) => void;
   markDone: (id: string, outputPath: string) => void;
-  markFailed: (id: string, error: QueueItemError) => void;
+  markFailed: (id: string, error: AppErrorPayload) => void;
   resetToPending: (id: string) => void;
   retryAllFailed: () => void;
   setWatch: (watch: boolean) => void;
 };
 
-function itemSeq(item: QueueItem): number {
-  return item.seq ?? 0;
-}
+const rank = { processing: 0, pending: 1, failed: 2, done: 3 };
 
-/** Display order: processing → pending (seq) → failed → done (seq). Not path alpha. */
 function sortItems(items: QueueItem[]): QueueItem[] {
-  const rank: Record<QueueItemStatus, number> = {
-    processing: 0,
-    pending: 1,
-    failed: 2,
-    done: 3,
-  };
-  return [...items].sort((a, b) => {
-    const d = rank[a.status] - rank[b.status];
-    if (d !== 0) return d;
-    const seqDiff = itemSeq(a) - itemSeq(b);
-    if (seqDiff !== 0) return seqDiff;
-    // Stable tie-break only (not process order).
-    return a.id.localeCompare(b.id);
-  });
+  return items.sort(
+    (a, b) =>
+      rank[a.status] - rank[b.status] ||
+      (a.seq ?? 0) - (b.seq ?? 0) ||
+      a.id.localeCompare(b.id),
+  );
 }
 
-function maxSeq(items: QueueItem[]): number {
-  let max = 0;
-  for (const item of items) {
-    const s = item.seq;
-    if (typeof s === "number" && s > max) max = s;
-  }
-  return max;
-}
-
-/** Assign ascending seq for items missing one; preserve existing seq values. */
-function assignSeqs(items: QueueItem[], existing: QueueItem[]): QueueItem[] {
-  let next = maxSeq(existing) + 1;
+function assignSeqs(
+  items: QueueItem[],
+  existing: QueueItem[] = [],
+): QueueItem[] {
+  let last = existing.reduce((max, item) => Math.max(max, item.seq ?? 0), 0);
   return items.map((item) => {
-    if (item.seq != null) {
-      if (item.seq >= next) next = item.seq + 1;
-      return item;
-    }
-    const seq = next;
-    next += 1;
-    return { ...item, seq };
+    if (item.seq == null) return { ...item, seq: ++last };
+    last = Math.max(last, item.seq);
+    return item;
   });
+}
+
+export const pendingState = {
+  status: "pending",
+  progress: 0,
+  stage: null,
+  error: null,
+  jobId: null,
+} as const;
+
+function updateItems(
+  state: QueueState,
+  matches: (item: QueueItem) => boolean,
+  patch: Partial<QueueItem>,
+) {
+  const items = state.items.map((item) =>
+    matches(item) ? { ...item, ...patch } : item,
+  );
+  return {
+    items:
+      patch.status || "seq" in patch || "id" in patch
+        ? sortItems(items)
+        : items,
+  };
 }
 
 function makeEmpty(): QueueState {
@@ -130,217 +122,155 @@ function makeEmpty(): QueueState {
   };
 }
 
-const initial = makeEmpty();
+function afterRemoval(
+  state: QueueState,
+  items: QueueItem[],
+  removedId?: string,
+) {
+  if (!items.length && (removedId !== undefined || !state.running))
+    return makeEmpty();
+  const removed = (id: string | null) =>
+    removedId === undefined
+      ? !items.some((i) => i.id === id)
+      : id === removedId;
+  return {
+    items,
+    active: true,
+    selectedId: removed(state.selectedId)
+      ? (items[0]?.id ?? null)
+      : state.selectedId,
+    pinnedId: removed(state.pinnedId) ? null : state.pinnedId,
+  };
+}
 
-export const queueStore = createStore<QueueState & QueueActions>(
-  (set, get) => ({
-    ...initial,
+export const useQueueStore = create<QueueState & QueueActions>((set, get) => ({
+  ...makeEmpty(),
 
-    activateWithItems: (items, source) => {
-      if (items.length === 0) return;
-      const state = get();
-      // Fresh activation: assign seq in array order starting at 1.
-      const withSeq = assignSeqs(items, []);
-      set({
+  activateWithItems: (items, source) => {
+    if (items.length === 0) return;
+    const state = get();
+    set({
+      active: true,
+      items: sortItems(assignSeqs(items)),
+      selectedId: items[0].id,
+      pinnedId: null,
+      source,
+      drawerOpen: state.drawerTouched ? state.drawerOpen : true,
+      running: false,
+      cancelRequested: false,
+    });
+  },
+
+  appendItems: (items) => {
+    if (items.length === 0) return;
+    set((state) => {
+      const withSeq = assignSeqs(items, state.items);
+      const next = sortItems([...state.items, ...withSeq]);
+      return {
         active: true,
-        items: sortItems(withSeq),
-        selectedId: withSeq[0]?.id ?? null,
-        pinnedId: null,
-        source,
+        items: next,
+        selectedId: state.selectedId ?? withSeq[0]?.id ?? null,
+        source: state.source ?? { kind: "drop" },
         drawerOpen: state.drawerTouched ? state.drawerOpen : true,
-        running: false,
-        cancelRequested: false,
-      });
-    },
+      };
+    });
+  },
 
-    appendItems: (items) => {
-      if (items.length === 0) return;
-      set((state) => {
-        const withSeq = assignSeqs(items, state.items);
-        const next = sortItems([...state.items, ...withSeq]);
-        return {
-          active: true,
-          items: next,
-          selectedId: state.selectedId ?? withSeq[0]?.id ?? null,
-          source: state.source ?? { kind: "drop" },
-          drawerOpen: state.drawerTouched ? state.drawerOpen : true,
-        };
-      });
-    },
+  select: (id) => set({ selectedId: id, pinnedId: id }),
 
-    select: (id) => set({ selectedId: id, pinnedId: id }),
+  pin: (id) => set({ pinnedId: id }),
 
-    pin: (id) => set({ pinnedId: id }),
+  remove: (id) =>
+    set((state) => {
+      const target = state.items.find((i) => i.id === id);
+      if (target?.status === "processing") return state;
+      const items = state.items.filter((i) => i.id !== id);
+      return afterRemoval(state, items, id);
+    }),
 
-    remove: (id) =>
-      set((state) => {
-        const target = state.items.find((i) => i.id === id);
-        if (target?.status === "processing") return state;
-        const items = state.items.filter((i) => i.id !== id);
-        if (items.length === 0) {
-          return { ...makeEmpty() };
-        }
-        const selectedId =
-          state.selectedId === id ? (items[0]?.id ?? null) : state.selectedId;
-        const pinnedId = state.pinnedId === id ? null : state.pinnedId;
-        return { items: sortItems(items), selectedId, pinnedId, active: true };
+  clearAll: () => set(makeEmpty()),
+
+  clearByStatus: (status) =>
+    set((state) =>
+      status === "processing"
+        ? state
+        : afterRemoval(
+            state,
+            state.items.filter((i) => i.status !== status),
+          ),
+    ),
+
+  toggleDrawer: () =>
+    set((state) => ({
+      drawerOpen: !state.drawerOpen,
+      drawerTouched: true,
+    })),
+
+  setRunning: (running) => set({ running, cancelRequested: false }),
+
+  setCancelRequested: (cancel) => set({ cancelRequested: cancel }),
+
+  patchItem: (id, patch) =>
+    set((state) => updateItems(state, (item) => item.id === id, patch)),
+
+  markDone: (id, outputPath) =>
+    get().patchItem(id, {
+      ...pendingState,
+      status: "done",
+      progress: 100,
+      outputPath,
+    }),
+
+  markFailed: (id, error) =>
+    set((state) => ({
+      ...updateItems(state, (item) => item.id === id, {
+        ...pendingState,
+        status: "failed",
+        error,
       }),
+      drawerOpen: true,
+      drawerTouched: true,
+    })),
 
-    clearAll: () => set({ ...makeEmpty() }),
+  resetToPending: (id) => get().patchItem(id, pendingState),
 
-    clearByStatus: (status) =>
-      set((state) => {
-        if (status === "processing") return state;
-        const items = state.items.filter((i) => i.status !== status);
-        if (items.length === 0) {
-          return state.running
-            ? {
-                ...state,
-                items: [],
-                selectedId: null,
-                pinnedId: null,
-              }
-            : { ...makeEmpty() };
-        }
-        const selectedStill = items.some((i) => i.id === state.selectedId);
-        return {
-          ...state,
-          items: sortItems(items),
-          selectedId: selectedStill ? state.selectedId : (items[0]?.id ?? null),
-          pinnedId: items.some((i) => i.id === state.pinnedId)
-            ? state.pinnedId
-            : null,
-          active: true,
-        };
-      }),
+  retryAllFailed: () =>
+    set((state) =>
+      updateItems(state, (item) => item.status === "failed", pendingState),
+    ),
 
-    toggleDrawer: () =>
-      set((state) => ({
-        drawerOpen: !state.drawerOpen,
-        drawerTouched: true,
-      })),
+  setWatch: (watch) =>
+    set((state) => {
+      if (state.source?.kind !== "folder") return state;
+      return {
+        source: { ...state.source, watch },
+      };
+    }),
+}));
 
-    setRunning: (running) => set({ running, cancelRequested: false }),
-
-    setCancelRequested: (cancel) => set({ cancelRequested: cancel }),
-
-    patchItem: (id, patch) =>
-      set((state) => ({
-        items: sortItems(
-          state.items.map((i) => (i.id === id ? { ...i, ...patch } : i)),
-        ),
-      })),
-
-    markDone: (id, outputPath) =>
-      set((state) => ({
-        items: sortItems(
-          state.items.map((i) =>
-            i.id === id
-              ? {
-                  ...i,
-                  status: "done" as const,
-                  progress: 100,
-                  stage: null,
-                  error: null,
-                  jobId: null,
-                  outputPath,
-                }
-              : i,
-          ),
-        ),
-      })),
-
-    markFailed: (id, error) =>
-      set((state) => ({
-        items: sortItems(
-          state.items.map((i) =>
-            i.id === id
-              ? {
-                  ...i,
-                  status: "failed" as const,
-                  progress: 0,
-                  stage: null,
-                  error,
-                  jobId: null,
-                }
-              : i,
-          ),
-        ),
-        drawerOpen: true,
-        drawerTouched: true,
-      })),
-
-    resetToPending: (id) =>
-      set((state) => ({
-        items: sortItems(
-          state.items.map((i) =>
-            i.id === id
-              ? {
-                  ...i,
-                  status: "pending" as const,
-                  progress: 0,
-                  stage: null,
-                  error: null,
-                  jobId: null,
-                }
-              : i,
-          ),
-        ),
-      })),
-
-    retryAllFailed: () =>
-      set((state) => ({
-        items: sortItems(
-          state.items.map((i) =>
-            i.status === "failed"
-              ? {
-                  ...i,
-                  status: "pending" as const,
-                  progress: 0,
-                  stage: null,
-                  error: null,
-                  jobId: null,
-                }
-              : i,
-          ),
-        ),
-      })),
-
-    setWatch: (watch) =>
-      set((state) => {
-        if (state.source?.kind !== "folder") return state;
-        return {
-          source: { ...state.source, watch },
-        };
-      }),
-  }),
-);
-
-export function useQueueStore(): QueueState & QueueActions;
-export function useQueueStore<T>(
-  selector: (state: QueueState & QueueActions) => T,
-): T;
-export function useQueueStore<T>(
-  selector?: (state: QueueState & QueueActions) => T,
-): (QueueState & QueueActions) | T {
-  return useStore(queueStore, selector ?? ((state) => state as unknown as T));
-}
-
-export function fileNameFromPath(path: string): string {
-  return baseName(path);
-}
+export const queueStore = useQueueStore;
 
 /** Preview target: pinned, else processing, else selected, else first. */
-export function resolveQueuePreviewId(
-  state: Pick<QueueState, "items" | "pinnedId" | "selectedId">,
-): string | null {
-  if (state.pinnedId && state.items.some((i) => i.id === state.pinnedId)) {
-    return state.pinnedId;
+export function resolveQueuePreview({
+  items,
+  pinnedId,
+  selectedId,
+}: Pick<QueueState, "items" | "pinnedId" | "selectedId">) {
+  return (
+    (pinnedId ? items.find((i) => i.id === pinnedId) : undefined) ??
+    items.find((i) => i.status === "processing") ??
+    (selectedId ? items.find((i) => i.id === selectedId) : undefined) ??
+    items[0] ??
+    null
+  );
+}
+
+export function summarizeQueue(items: QueueItem[]) {
+  const counts = { pending: 0, done: 0, failed: 0 };
+  let processing: QueueItem | undefined;
+  for (const item of items) {
+    if (item.status === "processing") processing ??= item;
+    else counts[item.status]++;
   }
-  const processing = state.items.find((i) => i.status === "processing");
-  if (processing) return processing.id;
-  if (state.selectedId && state.items.some((i) => i.id === state.selectedId)) {
-    return state.selectedId;
-  }
-  return state.items[0]?.id ?? null;
+  return { ...counts, processing };
 }

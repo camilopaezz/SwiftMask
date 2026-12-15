@@ -49,15 +49,17 @@ mod tests {
         assert_eq!(rgba.get_pixel(10, 5)[3], 80);
     }
 
+    fn round_trip(format: ImageFormat) -> DynamicImage {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        make_rgb().write_to(&mut bytes, format).unwrap();
+        let decoded = decode(bytes.get_ref()).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (32, 24));
+        decoded
+    }
+
     #[test]
     fn jpeg_decode_and_reencode_png() {
-        let rgb = make_rgb();
-        let mut jpeg = Vec::new();
-        rgb.write_to(&mut std::io::Cursor::new(&mut jpeg), ImageFormat::Jpeg)
-            .unwrap();
-        let decoded = decode(&jpeg).unwrap();
-        assert_eq!(decoded.width(), 32);
-        assert_eq!(decoded.height(), 24);
+        let decoded = round_trip(ImageFormat::Jpeg);
         let alpha = GrayImage::from_fn(32, 24, |_, _| image::Luma([255]));
         let png = encode_png_rgba(&decoded.to_rgb8(), &alpha).unwrap();
         let round_trip = decode(&png).unwrap();
@@ -67,26 +69,11 @@ mod tests {
 
     #[test]
     fn webp_round_trip() {
-        let rgb = make_rgb();
-        let mut webp = Vec::new();
-        if rgb
-            .write_to(&mut std::io::Cursor::new(&mut webp), ImageFormat::WebP)
-            .is_ok()
-        {
-            let decoded = decode(&webp).unwrap();
-            assert_eq!(decoded.width(), 32);
-            assert_eq!(decoded.height(), 24);
-        }
+        round_trip(ImageFormat::WebP);
     }
 
     #[test]
     fn bmp_round_trip() {
-        let rgb = make_rgb();
-        let mut bmp = Vec::new();
-        rgb.write_to(&mut std::io::Cursor::new(&mut bmp), ImageFormat::Bmp)
-            .unwrap();
-        let decoded = decode(&bmp).unwrap();
-        assert_eq!(decoded.width(), 32);
-        assert_eq!(decoded.height(), 24);
+        round_trip(ImageFormat::Bmp);
     }
 }

@@ -16,6 +16,7 @@ pub mod job;
 pub mod models;
 pub mod pipeline;
 pub mod processing;
+mod slot;
 
 /// Call first thing in `main`: on Linux, restarts the process if argv[0]
 /// isn't absolute, so ONNX Runtime finds its GPU provider libraries.
@@ -42,9 +43,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(crate::processing::ProcessingState::new())
         .manage(crate::download::DownloadState::new())
-        .manage(std::sync::Arc::new(
-            crate::folder_watch::FolderWatchState::new(),
-        ))
+        .manage(crate::folder_watch::FolderWatchState::default())
         .invoke_handler(tauri::generate_handler![
             commands::detect_gpu,
             commands::run_benchmark,

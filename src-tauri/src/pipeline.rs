@@ -200,16 +200,10 @@ mod tests {
 
     #[test]
     fn postprocess_u2netp_min_max_normalization() {
-        let mut data = Vec::with_capacity(64 * 64);
-        for y in 0..64 {
-            for x in 0..64 {
-                let nx = x as f32 / 63.0;
-                let ny = y as f32 / 63.0;
-                data.push(nx + ny - 1.0);
-            }
-        }
-        let output =
-            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[1, 1, 64, 64]), data).unwrap();
+        let output = Array4::from_shape_fn((1, 1, 64, 64), |(_, _, y, x)| {
+            x as f32 / 63.0 + y as f32 / 63.0 - 1.0
+        })
+        .into_dyn();
         let mask = postprocess(find_model("u2netp").unwrap(), (64, 64), &output).unwrap();
         assert_eq!(mask.dimensions(), (64, 64));
         let min_pixel = mask.pixels().map(|p| p[0]).min().unwrap();
@@ -223,62 +217,36 @@ mod tests {
 
     #[test]
     fn postprocess_uniform_tensor_returns_zeros() {
-        let output =
-            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[1, 1, 2, 2]), vec![0.5f32; 4])
-                .unwrap();
+        let output = Array4::from_elem((1, 1, 2, 2), 0.5).into_dyn();
         let mask = postprocess(find_model("u2netp").unwrap(), (2, 2), &output).unwrap();
         assert_eq!(mask.dimensions(), (2, 2));
-        for y in 0..2 {
-            for x in 0..2 {
-                assert_eq!(mask.get_pixel(x, y)[0], 0);
-            }
-        }
+        assert_eq!(mask.as_raw(), &[0; 4]);
     }
 
-    #[test]
-    fn postprocess_rmbg_uses_minmax() {
-        // Raw model outputs are stretched to the full [0, 255] range and lightly feathered.
-        let mut data = Vec::with_capacity(16 * 16);
-        for _y in 0..16 {
-            for x in 0..16 {
-                let v = if x < 8 { 10.0f32 } else { -10.0f32 };
-                data.push(v);
-            }
-        }
+    fn check_minmax_edge(model: &str, magnitude: f32) {
         let output =
-            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[1, 1, 16, 16]), data).unwrap();
-        let mask = postprocess(find_model("rmbg-1.4").unwrap(), (16, 16), &output).unwrap();
+            Array4::from_shape_fn(
+                (1, 1, 16, 16),
+                |(_, _, _, x)| if x < 8 { magnitude } else { -magnitude },
+            )
+            .into_dyn();
+        let mask = postprocess(find_model(model).unwrap(), (16, 16), &output).unwrap();
         assert_eq!(mask.dimensions(), (16, 16));
-        let min_pixel = mask.pixels().map(|p| p[0]).min().unwrap();
-        let max_pixel = mask.pixels().map(|p| p[0]).max().unwrap();
-        assert!(min_pixel < 10);
-        assert!(max_pixel > 245);
+        assert!(*mask.as_raw().iter().min().unwrap() < 10);
+        assert!(*mask.as_raw().iter().max().unwrap() > 245);
         // Edge along x=8 should be softened by the feathering blur.
         let edge = mask.get_pixel(8, 8)[0];
         assert!(edge > 10 && edge < 245);
     }
 
     #[test]
+    fn postprocess_rmbg_uses_minmax() {
+        check_minmax_edge("rmbg-1.4", 10.0);
+    }
+
+    #[test]
     fn postprocess_isnet_uses_minmax() {
-        // Balanced (isnet-general-use) should use min-max and edge feathering.
-        let mut data = Vec::with_capacity(16 * 16);
-        for _y in 0..16 {
-            for x in 0..16 {
-                let v = if x < 8 { 8.0f32 } else { -8.0f32 };
-                data.push(v);
-            }
-        }
-        let output =
-            ndarray::ArrayD::from_shape_vec(ndarray::IxDyn(&[1, 1, 16, 16]), data).unwrap();
-        let mask =
-            postprocess(find_model("isnet-general-use").unwrap(), (16, 16), &output).unwrap();
-        assert_eq!(mask.dimensions(), (16, 16));
-        let min_pixel = mask.pixels().map(|p| p[0]).min().unwrap();
-        let max_pixel = mask.pixels().map(|p| p[0]).max().unwrap();
-        assert!(min_pixel < 10);
-        assert!(max_pixel > 245);
-        let edge = mask.get_pixel(8, 8)[0];
-        assert!(edge > 10 && edge < 245);
+        check_minmax_edge("isnet-general-use", 8.0);
     }
 
     #[test]

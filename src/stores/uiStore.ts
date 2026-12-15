@@ -1,5 +1,4 @@
-import { useStore } from "zustand/react";
-import { createStore } from "zustand/vanilla";
+import { create } from "zustand";
 
 export type NoticeSeverity = "error" | "warning" | "info";
 
@@ -25,7 +24,7 @@ type UiState = {
 
 let noticeSeq = 0;
 
-export const uiStore = createStore<UiState>((set) => ({
+export const useUiStore = create<UiState>((set) => ({
   modalBlocksShortcuts: false,
   setModalBlocksShortcuts: (blocked) => set({ modalBlocksShortcuts: blocked }),
 
@@ -33,18 +32,11 @@ export const uiStore = createStore<UiState>((set) => ({
   showNotice: (notice) =>
     set({
       notice: {
+        ...notice,
         id: notice.id ?? `notice-${++noticeSeq}`,
-        severity: notice.severity,
-        title: notice.title,
-        body: notice.body,
-        code: notice.code,
       },
     }),
   dismissNotice: () => set({ notice: null }),
 }));
 
-export function useUiStore(): UiState;
-export function useUiStore<T>(selector: (state: UiState) => T): T;
-export function useUiStore<T>(selector?: (state: UiState) => T): UiState | T {
-  return useStore(uiStore, selector ?? ((state) => state as unknown as T));
-}
+export const uiStore = useUiStore;

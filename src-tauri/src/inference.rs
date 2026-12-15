@@ -22,10 +22,17 @@ pub static U2NETP_MODEL_BYTES: &[u8] = include_bytes!("../models/u2netp.onnx");
 
 /// Cached ORT sessions keyed by (model_id, ep). Kept warm across successful jobs
 /// for batch throughput; dropped on OOM, non-OOM error, EP change, or idle TTL.
-static SESSION_CACHE: Mutex<Option<HashMap<(String, String), Session>>> = Mutex::new(None);
+#[derive(Default)]
+struct SessionCache {
+    sessions: HashMap<(String, String), Session>,
+    last_use: Option<Instant>,
+}
 
-/// Last successful use of any cached session (for idle TTL).
-static SESSION_LAST_USE: Mutex<Option<Instant>> = Mutex::new(None);
+static SESSION_CACHE: LazyLock<Mutex<SessionCache>> = LazyLock::new(Mutex::default);
+
+fn session_cache() -> std::sync::MutexGuard<'static, SessionCache> {
+    SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// (model_id, ep) pairs that ran out of GPU memory. Jobs for these go straight
 /// to CPU: retrying the GPU costs a full session load (~8 s for rmbg-2.0) before
@@ -218,43 +225,9 @@ pub fn invalidate_all_sessions() {
     GPU_OOM_MEMO.clear();
 }
 
-/// Take ownership of the cache so `Session` Drop runs outside the mutex.
-fn take_session_cache() -> Option<HashMap<(String, String), Session>> {
-    let mut guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    guard.take()
-}
-
 fn release_all_sessions() {
-    // Drop sessions first (frees ORT/DirectML device resources), then trim WS.
-    let stolen = take_session_cache();
-    drop(stolen);
-    if let Ok(mut last) = SESSION_LAST_USE.lock() {
-        *last = None;
-    }
-    trim_process_working_set();
-}
-
-/// If the warm cache has been idle longer than [`SESSION_IDLE_TTL`], drop it.
-fn maybe_expire_idle_sessions() {
-    let expired = {
-        let last = SESSION_LAST_USE.lock().unwrap_or_else(|e| e.into_inner());
-        match *last {
-            Some(t) => t.elapsed() > SESSION_IDLE_TTL,
-            None => false,
-        }
-    };
-    if expired {
-        log::info!(
-            "ORT session idle > {}s; releasing warm cache",
-            SESSION_IDLE_TTL.as_secs()
-        );
-        release_all_sessions();
-    }
-}
-
-fn touch_session_last_use() {
-    let mut last = SESSION_LAST_USE.lock().unwrap_or_else(|e| e.into_inner());
-    *last = Some(Instant::now());
+    let stale = std::mem::take(&mut *session_cache());
+    discard_sessions_and_trim(stale);
 }
 
 /// Ask Windows to page out free RAM so Task Manager reflects the drop.
@@ -289,41 +262,6 @@ fn discard_sessions_and_trim<T>(stolen: T) {
     trim_process_working_set();
 }
 
-/// Ensure `key` is present in the cache, loading outside the lock if needed.
-fn ensure_session_loaded<L>(key: &(String, String), load_bytes: &mut L) -> Result<(), AppError>
-where
-    L: FnMut() -> Result<Vec<u8>, AppError>,
-{
-    {
-        let guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|cache| cache.contains_key(key)) {
-            return Ok(());
-        }
-    }
-
-    // commit_from_memory can take seconds and may OOM — do not hold the mutex.
-    let model_bytes = load_bytes()?;
-    let session = match load_session_from_bytes(&model_bytes, &key.1) {
-        Ok(s) => s,
-        Err(e) => {
-            // Load OOM often means another cached session already ate the budget.
-            if is_likely_oom(&e) {
-                log::warn!("OOM while loading session {key:?}; releasing all cached sessions: {e}");
-                release_all_sessions();
-            }
-            return Err(e);
-        }
-    };
-    // Drop model_bytes before insert so we do not hold file bytes + session.
-    drop(model_bytes);
-
-    let mut guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = guard.get_or_insert_with(HashMap::new);
-    // Another thread may have inserted the same key; prefer existing.
-    cache.entry(key.clone()).or_insert(session);
-    Ok(())
-}
-
 pub fn with_session<F, R, L>(
     model_id: &str,
     ep: &str,
@@ -334,82 +272,65 @@ where
     F: FnOnce(&mut Session) -> Result<R, AppError>,
     L: FnMut() -> Result<Vec<u8>, AppError>,
 {
-    // Batch 1.1: keep sessions warm across serial jobs; expire after idle TTL.
-    maybe_expire_idle_sessions();
-
-    let key = (model_id.to_string(), ep.to_string());
-    ensure_session_loaded(&key, &mut load_bytes)?;
-
-    let mut guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-
-    // Key may have vanished between ensure and re-lock (invalidate / OOM cleanup
-    // on another path). Reload once rather than failing with a cryptic miss.
-    if !guard.as_ref().is_some_and(|cache| cache.contains_key(&key)) {
-        drop(guard);
-        ensure_session_loaded(&key, &mut load_bytes)?;
-        guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (model_id.to_owned(), ep.to_owned());
+    // Declare before the guard so even a redundant concurrent load is dropped
+    // outside the mutex if the session was inserted while we were loading.
+    let loaded;
+    let mut cache = session_cache();
+    if cache
+        .last_use
+        .is_some_and(|last| last.elapsed() > SESSION_IDLE_TTL)
+    {
+        log::info!(
+            "ORT session idle > {}s; releasing warm cache",
+            SESSION_IDLE_TTL.as_secs()
+        );
+        let expired = std::mem::take(&mut *cache);
+        drop(cache);
+        discard_sessions_and_trim(expired);
+        cache = session_cache();
     }
 
-    // End the &mut Session borrow before we mutate the map on error paths.
-    let result = {
-        let cache = guard.get_or_insert_with(HashMap::new);
-        match cache.get_mut(&key) {
-            Some(session) => f(session),
-            None => Err(crate::error::inference_error(
-                "session missing from cache after reload".to_string(),
-            )),
+    let session = if let Some(session) = cache.sessions.get_mut(&key) {
+        session
+    } else {
+        // Both file I/O and ONNX session setup can take seconds.
+        drop(cache);
+        loaded = load_session_from_bytes(&load_bytes()?, ep).inspect_err(|err| {
+            if is_likely_oom(err) {
+                log::warn!(
+                    "OOM while loading session {key:?}; releasing all cached sessions: {err}"
+                );
+                release_all_sessions();
+            }
+        })?;
+        cache = session_cache();
+        match cache.sessions.entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => entry.insert(loaded),
         }
     };
 
-    // Keep warm on success (batch serial jobs re-enter with_session per image).
-    // Drop on OOM (all keys) or other errors (this key) so bad sessions are not reused.
+    let result = f(session);
     match &result {
-        Ok(_) => {
-            drop(guard);
-            touch_session_last_use();
-        }
+        Ok(_) => cache.last_use = Some(Instant::now()),
         Err(err) if is_likely_oom(err) => {
-            log::warn!(
-                "OOM-like inference error; destroying all cached sessions to free GPU/system memory: {err}"
-            );
-            let all = guard.take();
-            drop(guard);
-            if let Ok(mut last) = SESSION_LAST_USE.lock() {
-                *last = None;
-            }
+            log::warn!("OOM during inference; releasing all cached sessions: {err}");
+            let all = std::mem::take(&mut *cache);
+            drop(cache);
             discard_sessions_and_trim(all);
         }
         Err(err) => {
             log::warn!("inference failed; dropping cached session {key:?}: {err}");
-            let one = take_cached_session(&mut guard, &key);
-            drop(guard);
+            let one = cache.sessions.remove(&key);
+            drop(cache);
             discard_sessions_and_trim(one);
         }
     }
-
     result
 }
 
-/// Remove `key` from the map (and clear it if empty). Caller drops outside the lock.
-fn take_cached_session(
-    guard: &mut Option<HashMap<(String, String), Session>>,
-    key: &(String, String),
-) -> Option<Session> {
-    let cache = guard.as_mut()?;
-    let session = cache.remove(key);
-    if cache.is_empty() {
-        *guard = None;
-    }
-    session
-}
-
-/// Serializes tests that touch the process-global session cache.
-///
-/// `with_session` can drop the cache mutex while loading; concurrent tests that
-/// call `invalidate_all_sessions` (or OOM wipe) in that window produce flaky
-/// "session missing from cache after reload" failures under multi-threaded
-/// `cargo test` (seen on Windows CI). Hold this for the full body of any test
-/// that uses `with_session` / `invalidate_all_sessions` / `insert_session_for_test`.
+/// Serialize tests that invalidate or populate the global session cache.
 #[cfg(test)]
 static SESSION_CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -419,15 +340,6 @@ pub fn lock_session_cache_for_test() -> std::sync::MutexGuard<'static, ()> {
     SESSION_CACHE_TEST_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-}
-
-/// Test-only: leave a live session under `key` without going through `with_session`
-/// (which unloads on return). Used to exercise multi-key OOM wipe.
-#[cfg(test)]
-fn insert_session_for_test(model_id: &str, ep: &str, session: Session) {
-    let key = (model_id.to_string(), ep.to_string());
-    let mut guard = SESSION_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    guard.get_or_insert_with(HashMap::new).insert(key, session);
 }
 
 pub fn run(session: &mut Session, input: &Array4<f32>) -> Result<ndarray::ArrayD<f32>, AppError> {
@@ -526,88 +438,70 @@ mod tests {
         assert_eq!(probe_ep(EP_CPU), Ok(()));
     }
 
+    struct TestCache {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        loads: usize,
+    }
+
+    impl TestCache {
+        fn empty() -> Self {
+            let lock = lock_session_cache_for_test();
+            invalidate_all_sessions();
+            Self {
+                _lock: lock,
+                loads: 0,
+            }
+        }
+
+        fn run<R>(
+            &mut self,
+            key: &str,
+            f: impl FnOnce(&mut Session) -> Result<R, AppError>,
+        ) -> Result<R, AppError> {
+            with_session(
+                key,
+                EP_CPU,
+                || {
+                    self.loads += 1;
+                    Ok(U2NETP_MODEL_BYTES.to_vec())
+                },
+                f,
+            )
+        }
+
+        fn check_inputs(&mut self, key: &str) {
+            assert_eq!(self.run(key, |s| Ok(s.inputs().len())).unwrap(), 1);
+        }
+    }
+
     #[test]
     fn with_session_accepts_distinct_model_keys() {
-        let _lock = lock_session_cache_for_test();
-        invalidate_all_sessions();
-        let r1 = with_session(
-            "u2netp",
-            EP_CPU,
-            || Ok(U2NETP_MODEL_BYTES.to_vec()),
-            |session| Ok(session.inputs().len()),
-        );
-        let r2 = with_session(
-            "u2netp",
-            EP_CPU,
-            || Ok(U2NETP_MODEL_BYTES.to_vec()),
-            |session| Ok(session.inputs().len()),
-        );
-        let r3 = with_session(
-            "isnet-stub",
-            EP_CPU,
-            || Ok(U2NETP_MODEL_BYTES.to_vec()),
-            |session| Ok(session.inputs().len()),
-        );
-        assert_eq!(r1.unwrap(), 1);
-        assert_eq!(r2.unwrap(), 1);
-        assert_eq!(r3.unwrap(), 1);
+        let mut cache = TestCache::empty();
+        cache.check_inputs("u2netp");
+        cache.check_inputs("u2netp");
+        cache.check_inputs("isnet-stub");
+        assert_eq!(cache.loads, 2);
     }
 
     #[test]
     fn successful_runs_keep_warm_session() {
-        // Serial with_session calls reuse the loaded session.
-        let _lock = lock_session_cache_for_test();
-        invalidate_all_sessions();
-        let mut loads = 0usize;
-
-        with_session(
-            "u2netp",
-            EP_CPU,
-            || {
-                loads += 1;
-                Ok(U2NETP_MODEL_BYTES.to_vec())
-            },
-            |session| Ok(session.inputs().len()),
-        )
-        .unwrap();
-        assert_eq!(loads, 1);
-
-        with_session(
-            "u2netp",
-            EP_CPU,
-            || {
-                loads += 1;
-                Ok(U2NETP_MODEL_BYTES.to_vec())
-            },
-            |session| Ok(session.inputs().len()),
-        )
-        .unwrap();
-        assert_eq!(loads, 1, "warm session must not reload on success");
+        let mut cache = TestCache::empty();
+        cache.check_inputs("u2netp");
+        assert_eq!(cache.loads, 1);
+        cache.check_inputs("u2netp");
+        assert_eq!(cache.loads, 1, "warm session must not reload on success");
     }
 
     #[test]
     fn multi_run_inside_one_with_session_loads_once() {
-        let _lock = lock_session_cache_for_test();
-        invalidate_all_sessions();
-        let mut loads = 0usize;
-        let runs = with_session(
-            "u2netp",
-            EP_CPU,
-            || {
-                loads += 1;
-                Ok(U2NETP_MODEL_BYTES.to_vec())
-            },
-            |session| {
-                let mut n = 0;
-                for _ in 0..3 {
-                    n += session.inputs().len();
-                }
-                Ok(n)
-            },
-        )
-        .unwrap();
+        let mut cache = TestCache::empty();
+        let runs = cache
+            .run("u2netp", |session| {
+                Ok((0..3).map(|_| session.inputs().len()).sum::<usize>())
+            })
+            .unwrap();
         assert_eq!(runs, 3);
-        assert_eq!(loads, 1);
+        assert_eq!(cache.loads, 1);
     }
 
     #[test]
@@ -637,71 +531,44 @@ mod tests {
     }
 
     #[test]
-    fn failed_run_drops_cached_session() {
-        let _lock = lock_session_cache_for_test();
-        invalidate_all_sessions();
-        let mut load_count = 0usize;
-        let load = || {
-            load_count += 1;
-            Ok(U2NETP_MODEL_BYTES.to_vec())
-        };
+    fn repeated_jobs_reuse_the_session_until_idle() {
+        let mut cache = TestCache::empty();
+        cache.check_inputs("warm");
+        cache.check_inputs("warm");
+        assert_eq!(cache.loads, 1);
+        session_cache().last_use = Some(Instant::now() - SESSION_IDLE_TTL - Duration::from_secs(1));
+        cache.check_inputs("warm");
+        assert_eq!(cache.loads, 2);
+    }
 
-        let err: Result<(), AppError> = with_session("u2netp", EP_CPU, load, |_session| {
+    #[test]
+    fn failed_run_drops_cached_session() {
+        let mut cache = TestCache::empty();
+        let err = cache.run::<()>("u2netp", |_| {
             Err(crate::error::inference_error("model produced no outputs"))
         });
         assert!(err.is_err());
-
-        // Session was dropped after error → next call must reload model bytes.
-        let ok = with_session(
-            "u2netp",
-            EP_CPU,
-            || {
-                load_count += 1;
-                Ok(U2NETP_MODEL_BYTES.to_vec())
-            },
-            |session| Ok(session.inputs().len()),
-        );
-        assert_eq!(ok.unwrap(), 1);
-        assert_eq!(load_count, 2);
+        cache.check_inputs("u2netp");
+        assert_eq!(cache.loads, 2);
     }
 
     #[test]
     fn oom_run_clears_all_cached_sessions() {
-        let _lock = lock_session_cache_for_test();
-        invalidate_all_sessions();
-
-        // Success-path unload empties the map after each with_session, so seed a
-        // second live key via the test inject. During the OOM with_session, both
-        // "other" and "u2netp" are present; guard.take() must wipe both.
-        // If OOM only removed the active key, "other" would stay and reloads==0.
-        let other = load_session_from_bytes(U2NETP_MODEL_BYTES, EP_CPU).unwrap();
-        insert_session_for_test("other", EP_CPU, other);
-
-        let mut reloads = 0usize;
-        let oom: Result<(), AppError> = with_session(
-            "u2netp",
-            EP_CPU,
-            || Ok(U2NETP_MODEL_BYTES.to_vec()),
-            |_s| {
-                Err(crate::error::inference_error(
-                    "DmlCommittedResourceAllocator 8007000E out of memory",
-                ))
-            },
-        );
+        let mut cache = TestCache::empty();
+        cache.check_inputs("other");
+        assert!(session_cache()
+            .sessions
+            .contains_key(&("other".into(), EP_CPU.into())));
+        let oom = cache.run::<()>("u2netp", |_| {
+            Err(crate::error::inference_error(
+                "DmlCommittedResourceAllocator 8007000E out of memory",
+            ))
+        });
         assert!(oom.is_err());
-
-        with_session(
-            "other",
-            EP_CPU,
-            || {
-                reloads += 1;
-                Ok(U2NETP_MODEL_BYTES.to_vec())
-            },
-            |s| Ok(s.inputs().len()),
-        )
-        .unwrap();
+        assert_eq!(cache.loads, 2);
+        cache.check_inputs("other");
         assert_eq!(
-            reloads, 1,
+            cache.loads, 3,
             "OOM must wipe sibling sessions, not only the failing key"
         );
     }
@@ -731,32 +598,11 @@ mod tests {
 
     #[test]
     fn invalidate_all_sessions_forces_reload() {
-        let _lock = lock_session_cache_for_test();
+        let mut cache = TestCache::empty();
+        cache.check_inputs("u2netp");
+        assert_eq!(cache.loads, 1);
         invalidate_all_sessions();
-        let mut loads = 0usize;
-        with_session(
-            "u2netp",
-            EP_CPU,
-            || {
-                loads += 1;
-                Ok(U2NETP_MODEL_BYTES.to_vec())
-            },
-            |s| Ok(s.inputs().len()),
-        )
-        .unwrap();
-        assert_eq!(loads, 1);
-
-        invalidate_all_sessions();
-        with_session(
-            "u2netp",
-            EP_CPU,
-            || {
-                loads += 1;
-                Ok(U2NETP_MODEL_BYTES.to_vec())
-            },
-            |s| Ok(s.inputs().len()),
-        )
-        .unwrap();
-        assert_eq!(loads, 2);
+        cache.check_inputs("u2netp");
+        assert_eq!(cache.loads, 2);
     }
 }

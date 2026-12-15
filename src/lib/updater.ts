@@ -9,94 +9,41 @@ import {
 /** Delay after cold start before the silent network check. */
 export const STARTUP_UPDATE_CHECK_DELAY_MS = 3000;
 
-export type UpdateInfo = {
-  version: string;
-  currentVersion: string;
-  notes?: string;
-  date?: string;
-};
-
 export type CheckUpdateResult =
   | { status: "unavailable" }
   | { status: "up-to-date" }
-  | { status: "available"; update: Update; info: UpdateInfo };
+  | { status: "available"; update: Update };
 
-export type DownloadProgress = {
-  downloaded: number;
-  contentLength?: number;
+type ProgressAccumulator = { downloaded: number; contentLength?: number };
+
+export type DownloadProgress = ProgressAccumulator & {
   /** 0–100 when content length is known. */
   percent?: number;
   phase: "started" | "progress" | "finished";
-};
-
-export type ProgressAccumulator = {
-  downloaded: number;
-  contentLength?: number;
 };
 
 /** Pure progress state machine for download events (unit-testable). */
 export function applyDownloadEvent(
   state: ProgressAccumulator,
   event: DownloadEvent,
-): { next: ProgressAccumulator; progress: DownloadProgress } {
+): DownloadProgress {
+  let { downloaded, contentLength } = state;
+  let phase: DownloadProgress["phase"] = "finished";
   if (event.event === "Started") {
-    const next: ProgressAccumulator = {
-      downloaded: 0,
-      contentLength: event.data.contentLength,
-    };
-    return {
-      next,
-      progress: {
-        downloaded: 0,
-        contentLength: next.contentLength,
-        percent: next.contentLength ? 0 : undefined,
-        phase: "started",
-      },
-    };
+    phase = "started";
+    downloaded = 0;
+    contentLength = event.data.contentLength;
+  } else if (event.event === "Progress") {
+    phase = "progress";
+    downloaded += event.data.chunkLength;
   }
-
-  if (event.event === "Progress") {
-    const downloaded = state.downloaded + event.data.chunkLength;
-    const next: ProgressAccumulator = {
-      downloaded,
-      contentLength: state.contentLength,
-    };
-    const percent =
-      next.contentLength && next.contentLength > 0
-        ? Math.min(100, Math.round((downloaded / next.contentLength) * 100))
-        : undefined;
-    return {
-      next,
-      progress: {
-        downloaded,
-        contentLength: next.contentLength,
-        percent,
-        phase: "progress",
-      },
-    };
-  }
-
-  // Finished
   const percent =
-    state.contentLength && state.contentLength > 0 ? 100 : undefined;
-  return {
-    next: state,
-    progress: {
-      downloaded: state.downloaded,
-      contentLength: state.contentLength,
-      percent,
-      phase: "finished",
-    },
-  };
-}
-
-export function updateInfoFromUpdate(update: Update): UpdateInfo {
-  return {
-    version: update.version,
-    currentVersion: update.currentVersion,
-    notes: update.body,
-    date: update.date,
-  };
+    contentLength && contentLength > 0
+      ? phase === "finished"
+        ? 100
+        : Math.min(100, Math.round((downloaded / contentLength) * 100))
+      : undefined;
+  return { downloaded, contentLength, phase, percent };
 }
 
 /**
@@ -104,20 +51,9 @@ export function updateInfoFromUpdate(update: Update): UpdateInfo {
  * Returns `unavailable` outside the Tauri runtime (browser / mocked e2e).
  */
 export async function checkForUpdate(): Promise<CheckUpdateResult> {
-  if (!isTauri()) {
-    return { status: "unavailable" };
-  }
-
+  if (!isTauri()) return { status: "unavailable" };
   const update = await check();
-  if (!update) {
-    return { status: "up-to-date" };
-  }
-
-  return {
-    status: "available",
-    update,
-    info: updateInfoFromUpdate(update),
-  };
+  return update ? { status: "available", update } : { status: "up-to-date" };
 }
 
 /**
@@ -128,14 +64,14 @@ export async function checkForUpdate(): Promise<CheckUpdateResult> {
  * callers do not surface a false "install failed" notice.
  */
 export async function installUpdateAndRelaunch(
-  update: Update,
+  update: Pick<Update, "downloadAndInstall">,
   onProgress?: (progress: DownloadProgress) => void,
 ): Promise<void> {
   let acc: ProgressAccumulator = { downloaded: 0 };
 
   await update.downloadAndInstall((event) => {
-    const { next, progress } = applyDownloadEvent(acc, event);
-    acc = next;
+    const progress = applyDownloadEvent(acc, event);
+    acc = progress;
     onProgress?.(progress);
   });
 
@@ -166,26 +102,22 @@ export function classifyUpdaterError(
         : "unknown updater error";
 
   return {
-    code: phase === "install" ? "update_install_failed" : "update_check_failed",
+    code: `update_${phase}_failed`,
     message,
   };
 }
 
-/** True when Settings should enable the primary Check action. */
-export function canCheckForUpdates(
-  status:
-    | "idle"
-    | "checking"
-    | "up-to-date"
-    | "available"
-    | "downloading"
-    | "error"
-    | "restarting",
-): boolean {
+export type UpdateUiStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "error"
+  | "restarting";
+
+export function canCheckForUpdates(status: UpdateUiStatus): boolean {
   return (
-    status === "idle" ||
-    status === "up-to-date" ||
-    status === "error" ||
-    status === "available"
+    status !== "checking" && status !== "downloading" && status !== "restarting"
   );
 }

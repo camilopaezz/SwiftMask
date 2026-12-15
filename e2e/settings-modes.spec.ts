@@ -4,9 +4,10 @@ import {
   bootAndLoadFixture,
   DEFAULT_CONFIG,
   E2E_FIXTURE_PATH,
+  expectCommand,
   injectDrop,
   installMock,
-  mockCalls,
+  jobMatching,
 } from "./helpers";
 
 test.describe("SwiftMask", () => {
@@ -39,20 +40,32 @@ test.describe("SwiftMask", () => {
     await expect(processBtn).toBeEnabled({ timeout: 10_000 });
     await processBtn.click();
 
-    await expect
-      .poll(
-        async () => {
-          const calls = await mockCalls(page);
-          return calls.some(
-            (call) =>
-              call.cmd === "remove_image_background" &&
-              JSON.stringify(call.args).includes("birefnet-general-lite") &&
-              JSON.stringify(call.args).includes("-nobg-birefnet-general-lite"),
-          );
-        },
-        { timeout: 10_000 },
-      )
-      .toBe(true);
+    await expectCommand(
+      page,
+      "remove_image_background",
+      jobMatching({
+        modelId: "birefnet-general-lite",
+        outputPath: expect.stringContaining("-nobg-birefnet-general-lite"),
+      }),
+    );
+  });
+
+  test("a delayed download completion cannot select a cancelled model", async ({
+    page,
+  }) => {
+    await page.clock.install();
+    await boot(page);
+    await page.evaluate(() => {
+      window.__SWIFTMASK_MOCK__!.downloadDelayMs = 60_000;
+    });
+    const selected = page.locator(".mode-seg input:checked");
+    const initial = await selected.inputValue();
+    await page.locator('[data-mode="birefnet-general-lite"]').click();
+    await expectCommand(page, "download_model");
+    await page.locator(".download-modal-card button").click();
+    await expect(page.locator(".download-modal-card")).toHaveCount(0);
+    await page.clock.fastForward(60_000);
+    await expect(selected).toHaveValue(initial);
   });
 
   test("compare slider mounts after done and ArrowRight moves value", async ({
@@ -143,15 +156,7 @@ test.describe("SwiftMask", () => {
     const cudaChip = page.getByRole("button", { name: "CUDA" });
     await expect(cudaChip).toBeVisible();
     await cudaChip.click();
-    await expect
-      .poll(async () => {
-        const calls = await mockCalls(page);
-        return calls.some(
-          (call) =>
-            call.cmd === "set_ep" && JSON.stringify(call.args).includes("cuda"),
-        );
-      })
-      .toBe(true);
+    await expectCommand(page, "set_ep", { ep: "cuda" });
     await expect(cudaChip).toHaveAttribute("aria-pressed", "true");
 
     await page.evaluate(() => {
@@ -169,23 +174,13 @@ test.describe("SwiftMask", () => {
     );
 
     await page.getByRole("button", { name: "Reset" }).click();
-    await expect
-      .poll(async () => {
-        const calls = await mockCalls(page);
-        return calls.some((call) => call.cmd === "clear_output_dir");
-      })
-      .toBe(true);
+    await expectCommand(page, "clear_output_dir");
     await expect(page.locator(".settings-path-value")).toContainText(
       "Same as input",
     );
 
     await page.getByRole("button", { name: "Benchmark" }).click();
-    await expect
-      .poll(async () => {
-        const calls = await mockCalls(page);
-        return calls.some((call) => call.cmd === "run_benchmark");
-      })
-      .toBe(true);
+    await expectCommand(page, "run_benchmark");
 
     await page.keyboard.press("Escape");
     await expect(shell).toHaveCount(0);

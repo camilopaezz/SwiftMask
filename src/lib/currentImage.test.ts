@@ -1,7 +1,9 @@
+import { listen } from "@tauri-apps/api/event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { imageStore } from "../stores/imageStore";
+import { type ImageItem, imageStore } from "../stores/imageStore";
 import { settingsStore } from "../stores/settingsStore";
 import { uiStore } from "../stores/uiStore";
+import { deferred, seedProcessableSettings } from "../test/fixtures";
 import {
   applyDone,
   applyError,
@@ -11,13 +13,11 @@ import {
   clearCurrent,
   initCurrentImageListeners,
   isProcessBusy,
-  resetProcessGateForTests,
   type StartProcessDeps,
-  setActiveRunIdForTests,
   startProcess,
   syncOutputPath,
 } from "./currentImage";
-import { MODEL_REGISTRY, PREFERRED_DEFAULT_MODE } from "./models";
+import { PREFERRED_DEFAULT_MODE } from "./models";
 
 vi.mock("./desktopNotify", () => ({
   maybeDesktopNotifyQueueFinished: vi.fn().mockResolvedValue(undefined),
@@ -48,22 +48,16 @@ vi.mock("@tauri-apps/plugin-dialog", () => ({
   ask: vi.fn(),
 }));
 
-function makeReadyItem(
-  overrides: Partial<{
-    id: string;
-    inputPath: string;
-    outputPath: string | null;
-  }> = {},
-) {
+function makeReadyItem(overrides: Partial<ImageItem> = {}): ImageItem {
   return {
-    id: overrides.id ?? "img-1",
-    inputPath: overrides.inputPath ?? "/tmp/in.png",
-    outputPath:
-      overrides.outputPath ?? `/tmp/in-nobg-${PREFERRED_DEFAULT_MODE}.png`,
-    status: "ready" as const,
+    id: "img-1",
+    inputPath: "/tmp/in.png",
+    outputPath: `/tmp/in-nobg-${PREFERRED_DEFAULT_MODE}.png`,
+    status: "ready",
     progress: 0,
     stage: null,
     error: null,
+    ...overrides,
   };
 }
 
@@ -77,23 +71,44 @@ function makeDeps(overrides: Partial<StartProcessDeps> = {}): StartProcessDeps {
   };
 }
 
-/** Strict Process gate reads settingsStore — seed a ready user-facing mode. */
-function seedProcessableSettings() {
-  settingsStore.setState({
-    mode: PREFERRED_DEFAULT_MODE,
-    models: MODEL_REGISTRY.map((m) => ({
-      ...m,
-      downloaded: m.bundled || m.id === PREFERRED_DEFAULT_MODE,
-    })),
+function setProcessing(id: string, progress = 0, stage: string | null = null) {
+  imageStore
+    .getState()
+    .set(makeReadyItem({ id, status: "processing", progress, stage }));
+}
+
+function fallback(id: string, from_ep = "cuda") {
+  return { id, reason: "oom", from_ep, to_ep: "cpu" };
+}
+
+function doneEvent(
+  id: string,
+  output_path = "/tmp/out.png",
+  total_seconds = 0,
+) {
+  return { id, output_path, timings: { stages: [], total_seconds } };
+}
+
+function delayedOverwrite() {
+  const { promise, resolve: resolveAsk } = deferred<boolean>();
+  const ask = vi.fn(() => promise);
+  const removeBackground = vi.fn().mockResolvedValue(undefined);
+  const deps = makeDeps({
+    exists: vi.fn().mockResolvedValue(true),
+    ask,
+    removeBackground,
   });
+
+  return { deps, ask, removeBackground, resolveAsk };
 }
 
 describe("currentImage", () => {
   beforeEach(() => {
-    resetProcessGateForTests();
-    imageStore.setState({ current: null });
-    settingsStore.getState().setLastJobTimings(null);
+    imageStore.setState(imageStore.getInitialState());
+
     seedProcessableSettings();
+    uiStore.getState().dismissNotice();
+    desktopNotifyMock.mockClear();
     for (const key of Object.keys(handlers)) {
       delete handlers[key];
     }
@@ -171,29 +186,19 @@ describe("currentImage", () => {
       expect(deps.removeBackground).not.toHaveBeenCalled();
     });
 
-    it("skips when overwrite declined without setting processing", async () => {
-      imageStore.getState().set(makeReadyItem());
-      const deps = makeDeps({
-        exists: vi.fn().mockResolvedValue(true),
-        ask: vi.fn().mockResolvedValue(false),
-      });
-      const result = await startProcess(deps);
-      expect(result).toBe("skipped");
-      expect(deps.removeBackground).not.toHaveBeenCalled();
-      expect(imageStore.getState().current?.status).toBe("ready");
-    });
-
-    it("skips overwrite decline while leaving done status", async () => {
-      imageStore.getState().set({ ...makeReadyItem(), status: "done" });
-      const deps = makeDeps({
-        exists: vi.fn().mockResolvedValue(true),
-        ask: vi.fn().mockResolvedValue(false),
-      });
-      const result = await startProcess(deps);
-      expect(result).toBe("skipped");
-      expect(imageStore.getState().current?.status).toBe("done");
-      expect(deps.removeBackground).not.toHaveBeenCalled();
-    });
+    it.each(["ready", "done"] as const)(
+      "keeps %s when overwrite is declined",
+      async (status) => {
+        imageStore.getState().set({ ...makeReadyItem(), status });
+        const deps = makeDeps({
+          exists: async () => true,
+          ask: async () => false,
+        });
+        expect(await startProcess(deps)).toBe("skipped");
+        expect(deps.removeBackground).not.toHaveBeenCalled();
+        expect(imageStore.getState().current?.status).toBe(status);
+      },
+    );
 
     it("invokes removeBackground with correct job when overwrite ok", async () => {
       imageStore.getState().set(
@@ -247,20 +252,7 @@ describe("currentImage", () => {
 
     it("aborts after overwrite if image was replaced during dialog", async () => {
       imageStore.getState().set(makeReadyItem({ id: "orig" }));
-      let resolveAsk!: (v: boolean) => void;
-      const ask = vi.fn(
-        () =>
-          new Promise<boolean>((resolve) => {
-            resolveAsk = resolve;
-          }),
-      );
-      const removeBackground = vi.fn().mockResolvedValue(undefined);
-      const deps = makeDeps({
-        exists: vi.fn().mockResolvedValue(true),
-        ask,
-        removeBackground,
-      });
-
+      const { deps, ask, removeBackground, resolveAsk } = delayedOverwrite();
       const pending = startProcess(deps);
       await vi.waitFor(() => expect(ask).toHaveBeenCalled());
       expect(isProcessBusy()).toBe(true);
@@ -281,20 +273,7 @@ describe("currentImage", () => {
 
     it("second startProcess during overwrite returns already-processing", async () => {
       imageStore.getState().set(makeReadyItem({ id: "solo" }));
-      let resolveAsk!: (v: boolean) => void;
-      const ask = vi.fn(
-        () =>
-          new Promise<boolean>((resolve) => {
-            resolveAsk = resolve;
-          }),
-      );
-      const removeBackground = vi.fn().mockResolvedValue(undefined);
-      const deps = makeDeps({
-        exists: vi.fn().mockResolvedValue(true),
-        ask,
-        removeBackground,
-      });
-
+      const { deps, ask, removeBackground, resolveAsk } = delayedOverwrite();
       const first = startProcess(deps);
       await vi.waitFor(() => expect(ask).toHaveBeenCalled());
       const second = await startProcess(makeDeps());
@@ -305,56 +284,39 @@ describe("currentImage", () => {
       expect(removeBackground).toHaveBeenCalledTimes(1);
     });
 
-    it("nudges store after processGate clears so FileBlock re-enables", async () => {
-      // Production: done event often arrives before remove_image_background
-      // returns, while processGate is still true. FileBlock ORs isProcessBusy()
-      // into disabled — without a post-gate store update it stays disabled forever.
-      imageStore.getState().set(makeReadyItem({ id: "img-nudge" }));
+    it("notifies subscribers when the command returns after a done event", async () => {
+      imageStore.getState().set(makeReadyItem());
       const removeBackground = vi.fn(async (job: { id: string }) => {
-        applyDone({
-          id: job.id,
-          output_path: "/tmp/out.png",
-          timings: { stages: [], total_seconds: 0.1 },
-        });
+        applyDone(doneEvent(job.id, "/tmp/out.png", 0.1));
         expect(isProcessBusy()).toBe(true);
         expect(imageStore.getState().current?.status).toBe("done");
       });
       const deps = makeDeps({ removeBackground });
 
-      let subscriberCalls = 0;
+      const idle = vi.fn();
       const unsub = imageStore.subscribe(() => {
-        subscriberCalls += 1;
+        if (!isProcessBusy()) idle();
       });
-      const before = subscriberCalls;
       expect(await startProcess(deps)).toBe("started");
       unsub();
 
       expect(imageStore.getState().current?.status).toBe("done");
       expect(isProcessBusy()).toBe(false);
-      // At least one notify after processGate=false (the finally nudge).
-      expect(subscriberCalls).toBeGreaterThan(before);
+      expect(idle).toHaveBeenCalled();
     });
   });
 
   describe("cancelProcess / clearCurrent", () => {
     it("awaits cancelInference for the active run id", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-cancel-fire" }),
-        status: "processing",
-      });
-      setActiveRunIdForTests("run-fire");
+      setProcessing("img-cancel-fire");
+      imageStore.getState().patch({ jobId: "run-fire" });
       const cancelInference = vi.fn().mockResolvedValue(undefined);
       await cancelProcess({ cancelInference });
       expect(cancelInference).toHaveBeenCalledWith("run-fire");
     });
 
     it("optimistically sets cancelled while processing", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-cancel" }),
-        status: "processing",
-        progress: 40,
-        stage: "inferring",
-      });
+      setProcessing("img-cancel", 40, "inferring");
       const cancelInference = vi.fn().mockResolvedValue(undefined);
       await cancelProcess({ cancelInference });
       expect(cancelInference).toHaveBeenCalled();
@@ -366,19 +328,10 @@ describe("currentImage", () => {
     });
 
     it("keeps isProcessBusy until cancelInference resolves", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-cancel-busy" }),
-        status: "processing",
-      });
-      setActiveRunIdForTests("run-busy");
-      let resolveCancel!: () => void;
-      const cancelInference = vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveCancel = resolve;
-          }),
-      );
-
+      setProcessing("img-cancel-busy");
+      imageStore.getState().patch({ jobId: "run-busy" });
+      const { promise, resolve: resolveCancel } = deferred();
+      const cancelInference = vi.fn(() => promise);
       const pending = cancelProcess({ cancelInference });
       await vi.waitFor(() => expect(cancelInference).toHaveBeenCalled());
       expect(imageStore.getState().current?.status).toBe("cancelled");
@@ -391,11 +344,8 @@ describe("currentImage", () => {
     });
 
     it("keeps cancelGate when cancelInference fails both attempts", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-cancel-fail" }),
-        status: "processing",
-      });
-      setActiveRunIdForTests("run-fail");
+      setProcessing("img-cancel-fail");
+      imageStore.getState().patch({ jobId: "run-fail" });
       const cancelInference = vi
         .fn()
         .mockRejectedValue(new Error("ipc failed"));
@@ -410,11 +360,8 @@ describe("currentImage", () => {
     });
 
     it("retries cancel after a failed pair of IPC attempts", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-cancel-retry" }),
-        status: "processing",
-      });
-      setActiveRunIdForTests("run-retry");
+      setProcessing("img-cancel-retry");
+      imageStore.getState().patch({ jobId: "run-retry" });
       const cancelInference = vi
         .fn()
         .mockRejectedValueOnce(new Error("ipc failed"))
@@ -460,13 +407,8 @@ describe("currentImage", () => {
         ...makeReadyItem(),
         status: "processing",
       });
-      let resolveCancel!: () => void;
-      const pending = cancelProcess({
-        cancelInference: () =>
-          new Promise<void>((resolve) => {
-            resolveCancel = resolve;
-          }),
-      });
+      const { promise, resolve: resolveCancel } = deferred();
+      const pending = cancelProcess({ cancelInference: () => promise });
       await vi.waitFor(() =>
         expect(imageStore.getState().current?.status).toBe("cancelled"),
       );
@@ -479,10 +421,7 @@ describe("currentImage", () => {
 
   describe("applyProgress / applyDone / applyError", () => {
     it("patches progress for matching id only when processing", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-1" }),
-        status: "processing",
-      });
+      setProcessing("img-1");
       applyProgress({ id: "img-1", stage: "inferring", pct: 55 });
       const current = imageStore.getState().current;
       expect(current?.status).toBe("processing");
@@ -498,23 +437,13 @@ describe("currentImage", () => {
     });
 
     it("ignores progress for different id", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-1" }),
-        status: "processing",
-      });
+      setProcessing("img-1");
       applyProgress({ id: "other", stage: "inferring", pct: 55 });
       expect(imageStore.getState().current?.progress).toBe(0);
     });
 
     it("sets done status and output path", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-2" }),
-        status: "processing",
-        progress: 80,
-        stage: "encoding",
-      });
-      uiStore.getState().dismissNotice();
-      desktopNotifyMock.mockClear();
+      setProcessing("img-2", 80, "encoding");
       applyDone({
         id: "img-2",
         output_path: "/tmp/out.png",
@@ -544,26 +473,30 @@ describe("currentImage", () => {
       );
     });
 
+    it("ignores duplicate terminal events and late fallback after success", () => {
+      setProcessing("img");
+      imageStore.getState().patch({ jobId: "run" });
+      const done = doneEvent("run", "/out.png");
+      expect(applyDone(done)).toBe(true);
+      expect(applyDone({ ...done, output_path: "/stale.png" })).toBe(false);
+      applyError({ id: "run", message: "late error" });
+      applyFallback(fallback("run"));
+      expect(imageStore.getState().current).toMatchObject({
+        status: "done",
+        outputPath: "/out.png",
+      });
+      expect(desktopNotifyMock).toHaveBeenCalledOnce();
+      expect(uiStore.getState().notice?.title).toMatch(/1 succeeded/);
+    });
+
     it("ignores done for different id", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-2" }),
-        status: "processing",
-      });
-      applyDone({
-        id: "other",
-        output_path: "/tmp/out.png",
-        timings: { stages: [], total_seconds: 0 },
-      });
+      setProcessing("img-2");
+      applyDone(doneEvent("other"));
       expect(imageStore.getState().current?.status).toBe("processing");
     });
 
     it("sets error status and message", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-3" }),
-        status: "processing",
-      });
-      uiStore.getState().dismissNotice();
-      desktopNotifyMock.mockClear();
+      setProcessing("img-3");
       applyError({ id: "img-3", code: "oom", message: "CUDA out of memory" });
       const current = imageStore.getState().current;
       expect(current?.status).toBe("error");
@@ -583,21 +516,13 @@ describe("currentImage", () => {
     });
 
     it("ignores error for different id", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-3" }),
-        status: "processing",
-      });
+      setProcessing("img-3");
       applyError({ id: "other", message: "out of memory" });
       expect(imageStore.getState().current?.status).toBe("processing");
     });
 
     it("sets cancelled when error message is cancelled", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-4" }),
-        status: "processing",
-      });
-      uiStore.getState().dismissNotice();
-      desktopNotifyMock.mockClear();
+      setProcessing("img-4");
       applyError({ id: "img-4", code: "cancelled", message: "cancelled" });
       const current = imageStore.getState().current;
       expect(current?.status).toBe("cancelled");
@@ -608,28 +533,14 @@ describe("currentImage", () => {
     });
 
     it("finish after fallback prefers fallback wording and desktop notify", () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-fb" }),
-        status: "processing",
-      });
-      setActiveRunIdForTests("run-fb");
-      uiStore.getState().dismissNotice();
-      desktopNotifyMock.mockClear();
-      applyFallback({
-        id: "run-fb",
-        reason: "oom",
-        from_ep: "cuda",
-        to_ep: "cpu",
-      });
+      setProcessing("img-fb");
+      imageStore.getState().patch({ jobId: "run-fb" });
+      applyFallback(fallback("run-fb"));
       expect(uiStore.getState().notice?.code).toBe("inference_fallback");
       // Mid-run soft notice only — OS toast waits for terminal.
       expect(desktopNotifyMock).not.toHaveBeenCalled();
 
-      applyDone({
-        id: "run-fb",
-        output_path: "/tmp/out.png",
-        timings: { stages: [], total_seconds: 0 },
-      });
+      applyDone(doneEvent("run-fb"));
       const notice = uiStore.getState().notice;
       expect(notice?.title).toMatch(/CPU/i);
       expect(notice?.body).toMatch(/1 succeeded, 0 failed/);
@@ -644,23 +555,14 @@ describe("currentImage", () => {
     });
 
     it("ignores late done after optimistic cancel for that job id", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-late" }),
-        status: "processing",
-        progress: 90,
-        stage: "encoding",
-      });
-      setActiveRunIdForTests("run-late");
+      setProcessing("img-late", 90, "encoding");
+      imageStore.getState().patch({ jobId: "run-late" });
       await cancelProcess({
         cancelInference: vi.fn().mockResolvedValue(undefined),
       });
       expect(imageStore.getState().current?.status).toBe("cancelled");
 
-      applyDone({
-        id: "run-late",
-        output_path: "/tmp/should-not-apply.png",
-        timings: { stages: [], total_seconds: 1 },
-      });
+      applyDone(doneEvent("run-late", "/tmp/should-not-apply.png", 1));
       const current = imageStore.getState().current;
       expect(current?.status).toBe("cancelled");
       expect(current?.outputPath).not.toBe("/tmp/should-not-apply.png");
@@ -668,11 +570,8 @@ describe("currentImage", () => {
     });
 
     it("ignores late error after optimistic cancel for that job id", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-late-err" }),
-        status: "processing",
-      });
-      setActiveRunIdForTests("run-late-err");
+      setProcessing("img-late-err");
+      imageStore.getState().patch({ jobId: "run-late-err" });
       await cancelProcess({
         cancelInference: vi.fn().mockResolvedValue(undefined),
       });
@@ -687,78 +586,56 @@ describe("currentImage", () => {
       const item = makeReadyItem({ id: "img-rerun" });
       imageStore.getState().set(item);
 
-      let resolveFirst: (() => void) | undefined;
-      const firstDone = new Promise<void>((r) => {
-        resolveFirst = r;
-      });
-      let call = 0;
-      const removeBackground = vi.fn(async (job: { id: string }) => {
-        call += 1;
-        if (call === 1) {
-          await firstDone;
-          return;
-        }
-        // Second run stays open; we only care that late first events are ignored.
-        void job;
-      });
-      const deps: StartProcessDeps = {
-        exists: vi.fn().mockResolvedValue(false),
-        ask: vi.fn(),
-        removeBackground,
-        getSettings: () => ({ mode: "u2netp", outputDir: null }),
-      };
-
-      const first = startProcess(deps);
-      // Let startProcess set processing + activeRunId
-      await Promise.resolve();
-      await Promise.resolve();
+      const firstDone = deferred();
+      const removeBackground = vi.fn<StartProcessDeps["removeBackground"]>(
+        () => firstDone.promise,
+      );
+      const first = startProcess(makeDeps({ removeBackground }));
+      await vi.waitFor(() => expect(removeBackground).toHaveBeenCalledOnce());
       expect(imageStore.getState().current?.status).toBe("processing");
-      const firstRunId = removeBackground.mock.calls[0]?.[0]?.id as string;
+      const firstRunId = removeBackground.mock.calls[0][0].id;
       expect(firstRunId).toBeTruthy();
 
       // Mirror backend: cancel resolves only after the first job finishes.
       const cancelPending = cancelProcess({
-        cancelInference: async () => {
-          await firstDone;
-        },
+        cancelInference: () => firstDone.promise,
       });
       expect(imageStore.getState().current?.status).toBe("cancelled");
       expect(isProcessBusy()).toBe(true);
-      resolveFirst?.();
+      firstDone.resolve();
       await first;
       await cancelPending;
       expect(isProcessBusy()).toBe(false);
 
-      // New run on same image
-      const second = startProcess({
-        ...deps,
-        removeBackground: vi
-          .fn()
-          .mockImplementation(async (job: { id: string }) => {
-            // Late events from the first run must not cancel this job.
-            applyDone({
-              id: firstRunId,
-              output_path: "/tmp/stale.png",
-              timings: { stages: [], total_seconds: 0 },
-            });
-            applyError({ id: firstRunId, message: "cancelled" });
-            expect(imageStore.getState().current?.status).toBe("processing");
+      // Late events from the first run must not cancel the next one.
+      const second = await startProcess(
+        makeDeps({
+          removeBackground: async (job) => {
             expect(job.id).not.toBe(firstRunId);
-          }),
-      });
-      await second;
+            applyDone(doneEvent(firstRunId, "/tmp/stale.png"));
+            applyError({ id: firstRunId, message: "cancelled" });
+          },
+        }),
+      );
+      expect(second).toBe("started");
       expect(imageStore.getState().current?.status).toBe("processing");
     });
   });
 
   describe("initCurrentImageListeners", () => {
+    it("releases earlier subscriptions when a later registration fails", async () => {
+      const stop = vi.fn();
+      vi.mocked(listen)
+        .mockResolvedValueOnce(stop)
+        .mockRejectedValueOnce(new Error("listen failed"));
+      await expect(initCurrentImageListeners()).rejects.toThrow(
+        "listen failed",
+      );
+      expect(stop).toHaveBeenCalledOnce();
+    });
+
     it("sets lastJobTimings on inference:done", async () => {
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-2" }),
-        status: "processing",
-        progress: 80,
-        stage: "encoding",
-      });
+      setProcessing("img-2", 80, "encoding");
       await initCurrentImageListeners();
       handlers["inference:done"]({
         payload: {
@@ -780,22 +657,11 @@ describe("currentImage", () => {
     });
 
     it("wires inference:fallback to a sticky notice", async () => {
-      uiStore.getState().dismissNotice();
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-fb" }),
-        status: "processing",
-        progress: 50,
-        stage: "inferring",
-      });
-      setActiveRunIdForTests("run-fb");
+      setProcessing("img-fb", 50, "inferring");
+      imageStore.getState().patch({ jobId: "run-fb" });
       await initCurrentImageListeners();
       handlers["inference:fallback"]({
-        payload: {
-          id: "run-fb",
-          reason: "oom",
-          from_ep: "cuda",
-          to_ep: "cpu",
-        },
+        payload: fallback("run-fb"),
       });
       const notice = uiStore.getState().notice;
       expect(notice?.severity).toBe("warning");
@@ -807,18 +673,9 @@ describe("currentImage", () => {
 
   describe("applyFallback", () => {
     it("ignores fallback for other run ids", () => {
-      uiStore.getState().dismissNotice();
-      imageStore.getState().set({
-        ...makeReadyItem({ id: "img-1" }),
-        status: "processing",
-      });
-      setActiveRunIdForTests("run-a");
-      applyFallback({
-        id: "run-b",
-        reason: "oom",
-        from_ep: "directml",
-        to_ep: "cpu",
-      });
+      setProcessing("img-1");
+      imageStore.getState().patch({ jobId: "run-a" });
+      applyFallback(fallback("run-b", "directml"));
       expect(uiStore.getState().notice).toBeNull();
     });
   });

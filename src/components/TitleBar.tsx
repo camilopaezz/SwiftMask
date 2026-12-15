@@ -1,11 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import {
-  type ReactNode,
-  type Ref,
-  useCallback,
-  useEffect,
-  useState,
-} from "react";
+import { type Ref, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import copyIcon from "../assets/icons/titlebar/copy.svg?raw";
 import minusIcon from "../assets/icons/titlebar/minus.svg?raw";
@@ -40,32 +34,21 @@ export function TitleBar({
   const { t } = useTranslation();
   const [maximized, setMaximized] = useState(false);
 
-  const refreshMaximized = useCallback(async () => {
-    try {
-      setMaximized(await getCurrentWindow().isMaximized());
-    } catch {
-      // Browser / e2e without window plugin.
-    }
+  useEffect(() => {
+    const win = getCurrentWindow();
+    const refresh = () =>
+      win
+        .isMaximized()
+        .then(setMaximized)
+        .catch(() => {});
+    void refresh();
+    const listener = win.onResized(refresh).catch(() => undefined);
+    return () => {
+      void listener.then((unlisten) => unlisten?.());
+    };
   }, []);
 
-  useEffect(() => {
-    void refreshMaximized();
-    let cancelled = false;
-    let unlisten: (() => void) | undefined;
-    getCurrentWindow()
-      .onResized(() => {
-        void refreshMaximized();
-      })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlisten = fn;
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      unlisten?.();
-    };
-  }, [refreshMaximized]);
+  const label = epLabel(unavailable ? "cpu" : ep);
 
   return (
     <header
@@ -74,56 +57,35 @@ export function TitleBar({
       onDoubleClick={(e) => onWindowDragDoubleClick(e, setMaximized)}
     >
       <div className="titlebar-left" data-tauri-drag-region>
-        {unavailable ? (
-          <span
-            key="fallback"
-            className="ep-chip ep-chip-fallback"
-            title={formatUnavailableEp(unavailable.ep, unavailable.kind)}
-            data-tauri-drag-region
-          >
-            {epLabel("cpu")}
-          </span>
-        ) : (
-          <span
-            // Keyed by label so a newly known provider fades in.
-            key={epLabel(ep)}
-            className="ep-chip"
-            title={ep ?? undefined}
-            data-tauri-drag-region
-          >
-            {epLabel(ep)}
-          </span>
-        )}
+        <span
+          key={unavailable ? "fallback" : label}
+          className={unavailable ? "ep-chip ep-chip-fallback" : "ep-chip"}
+          title={
+            unavailable
+              ? formatUnavailableEp(unavailable.ep, unavailable.kind)
+              : (ep ?? undefined)
+          }
+          data-tauri-drag-region
+        >
+          {label}
+        </span>
       </div>
 
       <div className="titlebar-drag" data-tauri-drag-region aria-hidden />
 
       <div className="titlebar-right">
-        <button
+        <WindowButton
           ref={settingsButtonRef}
-          type="button"
-          className="btn-icon"
-          aria-label={t("titleBar.settings")}
-          title={t("titleBar.settings")}
+          label={t("titleBar.settings")}
+          icon={settingsIcon}
           onClick={onOpenSettings}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          <InlineSvg
-            svg={settingsIcon}
-            className="titlebar-icon-wrap"
-            aria-hidden
-          />
-        </button>
+          className="btn-icon"
+        />
         <WindowButton
           label={t("titleBar.minimize")}
           onClick={() => void withWindow((win) => win.minimize())}
-        >
-          <InlineSvg
-            svg={minusIcon}
-            className="titlebar-icon-wrap"
-            aria-hidden
-          />
-        </WindowButton>
+          icon={minusIcon}
+        />
         <WindowButton
           label={maximized ? t("titleBar.restore") : t("titleBar.maximize")}
           onClick={() =>
@@ -132,20 +94,14 @@ export function TitleBar({
               setMaximized(await win.isMaximized());
             })
           }
-        >
-          <InlineSvg
-            svg={maximized ? copyIcon : squareIcon}
-            className="titlebar-icon-wrap"
-            aria-hidden
-          />
-        </WindowButton>
+          icon={maximized ? copyIcon : squareIcon}
+        />
         <WindowButton
           label={t("titleBar.close")}
-          className="titlebar-close"
+          className="btn-icon titlebar-winbtn titlebar-close"
           onClick={() => void withWindow((win) => win.close())}
-        >
-          <InlineSvg svg={xIcon} className="titlebar-icon-wrap" aria-hidden />
-        </WindowButton>
+          icon={xIcon}
+        />
       </div>
     </header>
   );
@@ -154,24 +110,27 @@ export function TitleBar({
 function WindowButton({
   label,
   onClick,
-  children,
-  className,
+  icon,
+  ref,
+  className = "btn-icon titlebar-winbtn",
 }: {
   label: string;
   onClick: () => void;
-  children: ReactNode;
+  icon: string;
+  ref?: Ref<HTMLButtonElement>;
   className?: string;
 }) {
   return (
     <button
       type="button"
-      className={`btn-icon titlebar-winbtn${className ? ` ${className}` : ""}`}
+      ref={ref}
+      className={className}
       aria-label={label}
       title={label}
       onClick={onClick}
       onMouseDown={(e) => e.stopPropagation()}
     >
-      {children}
+      <InlineSvg svg={icon} className="titlebar-icon-wrap" aria-hidden />
     </button>
   );
 }

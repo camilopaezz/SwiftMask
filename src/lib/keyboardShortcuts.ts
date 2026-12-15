@@ -31,10 +31,8 @@ export function matchShortcutKey(event: KeyboardEvent): ShortcutKey | null {
   ) {
     return "paste";
   }
-  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "o") {
-    return "openFolder";
-  }
-  if (event.ctrlKey && event.key.toLowerCase() === "o") return "open";
+  if (event.ctrlKey && event.key.toLowerCase() === "o")
+    return event.shiftKey ? "openFolder" : "open";
   if (event.ctrlKey && event.key === "Enter") return "process";
   return null;
 }
@@ -63,12 +61,14 @@ export function resolveShortcutAction(
   }
 }
 
-export function shortcutContextEnabled(flags: {
+export type ShortcutFlags = {
   ready: boolean;
   firstRun: boolean;
   settingsOpen: boolean;
   modalBlocksShortcuts: boolean;
-}): boolean {
+};
+
+export function shortcutContextEnabled(flags: ShortcutFlags): boolean {
   return (
     flags.ready &&
     !flags.firstRun &&

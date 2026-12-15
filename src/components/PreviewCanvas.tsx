@@ -12,9 +12,8 @@ import { useReducedMotion } from "../lib/useAnimatedPresence";
 
 export type PreviewCanvasProps = {
   inputPath: string | null;
+  /** Only completed jobs supply an output for comparison. */
   outputPath: string | null;
-  /** When true, show comparison slider (typically status === "done"). */
-  canCompare?: boolean;
   isDragging?: boolean;
 };
 
@@ -78,6 +77,10 @@ type CompareSliderProps = {
   enter: PreviewEnter;
 };
 
+function clampPercent(value: number) {
+  return Math.max(0, Math.min(100, value));
+}
+
 function CompareSlider({
   inputUrl,
   outputUrl,
@@ -93,27 +96,14 @@ function CompareSlider({
   const [intro, setIntro] = useState<"waiting" | "running" | "done">(() =>
     enter === "wipe" && !reducedMotion ? "waiting" : "done",
   );
-  const startPosition = intro === "waiting" ? 100 : 50;
-  const [position, setPosition] = useState(startPosition);
+  const [position, setPosition] = useState(intro === "waiting" ? 100 : 50);
   const draggingRef = useRef(false);
-  const positionRef = useRef(startPosition);
 
-  const setPositionBoth = useCallback((pct: number) => {
-    const next = Math.max(0, Math.min(100, pct));
-    positionRef.current = next;
-    setPosition(next);
+  const updateFromClientX = useCallback((clientX: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (rect && rect.width > 0)
+      setPosition(clampPercent(((clientX - rect.left) / rect.width) * 100));
   }, []);
-
-  const updateFromClientX = useCallback(
-    (clientX: number) => {
-      const el = containerRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      setPositionBoth(((clientX - rect.left) / rect.width) * 100);
-    },
-    [setPositionBoth],
-  );
 
   const startIntro = useCallback(() => {
     setIntro((phase) => (phase === "waiting" ? "running" : phase));
@@ -130,7 +120,6 @@ function CompareSlider({
   useEffect(() => {
     if (intro !== "running") return;
     // `is-intro` is on the slider now, so this move is eased.
-    positionRef.current = 50;
     setPosition(50);
     // Drop the easing once the sweep has finished (plus a frame).
     const timer = window.setTimeout(
@@ -143,10 +132,10 @@ function CompareSlider({
   // Any user input ends the intro so dragging is never eased. If the sweep
   // has not started yet, snap to the resting middle first, so arrow keys
   // step from there rather than from the fully-"before" edge.
-  const cancelIntro = useCallback(() => {
-    if (intro === "waiting") setPositionBoth(50);
+  const cancelIntro = () => {
+    if (intro === "waiting") setPosition(50);
     setIntro("done");
-  }, [intro, setPositionBoth]);
+  };
 
   useEffect(() => {
     const endDrag = () => {
@@ -203,8 +192,8 @@ function CompareSlider({
       onKeyDown={(e) => {
         if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
         cancelIntro();
-        if (e.key === "ArrowLeft") setPositionBoth(positionRef.current - 2);
-        if (e.key === "ArrowRight") setPositionBoth(positionRef.current + 2);
+        const delta = e.key === "ArrowLeft" ? -2 : 2;
+        setPosition((previous) => clampPercent(previous + delta));
       }}
     >
       <img
@@ -243,15 +232,12 @@ function CompareSlider({
 export function PreviewCanvas({
   inputPath,
   outputPath,
-  canCompare = false,
   isDragging = false,
 }: PreviewCanvasProps) {
   const { t } = useTranslation();
   const inputUrl = useLocalFileUrl(inputPath);
-  const outputUrl = useLocalFileUrl(canCompare ? outputPath : null);
-  const showCompare = Boolean(
-    canCompare && inputPath && outputPath && inputUrl && outputUrl,
-  );
+  const outputUrl = useLocalFileUrl(outputPath);
+  const showCompare = Boolean(inputUrl && outputUrl);
 
   const inputAr = useImageAspectRatio(inputUrl);
   const outputAr = useImageAspectRatio(showCompare ? outputUrl : null);
@@ -274,9 +260,9 @@ export function PreviewCanvas({
   }
   const enterClass = shown.enter === "fade" ? " preview-enter-fade" : "";
 
-  if (!inputPath) {
-    return (
-      <div className={`preview-canvas${isDragging ? " is-dragging" : ""}`}>
+  return (
+    <div className={`preview-canvas${isDragging ? " is-dragging" : ""}`}>
+      {!inputPath ? (
         <div className="preview-empty">
           <p className="preview-empty-title">
             {isDragging ? t("preview.dropNow") : t("preview.dropToStart")}
@@ -284,48 +270,36 @@ export function PreviewCanvas({
           <p className="preview-empty-formats">{t("preview.formats")}</p>
           <p className="preview-empty-hint">{t("preview.hint")}</p>
         </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className={`preview-canvas${isDragging ? " is-dragging" : ""}`}>
-      <div className="preview-stage">
-        {showCompare && aspectRatio != null && inputUrl && outputUrl ? (
-          <CompareSlider
-            key={`compare:${inputUrl}:${outputUrl}`}
-            inputUrl={inputUrl}
-            outputUrl={outputUrl}
-            aspectRatio={aspectRatio}
-            enter={shown.enter}
-          />
-        ) : inputUrl && aspectRatio != null ? (
-          <div
-            key={`frame:${inputUrl}`}
-            className={`preview-image-frame${enterClass}`}
-            style={{ ["--img-ar" as string]: String(aspectRatio) }}
-          >
-            <img
-              src={inputUrl}
-              alt={t("preview.inputAlt")}
-              draggable={false}
-              decoding="async"
+      ) : (
+        <div className="preview-stage">
+          {showCompare && aspectRatio != null && inputUrl && outputUrl ? (
+            <CompareSlider
+              key={`compare:${inputUrl}:${outputUrl}`}
+              inputUrl={inputUrl}
+              outputUrl={outputUrl}
+              aspectRatio={aspectRatio}
+              enter={shown.enter}
             />
-          </div>
-        ) : inputUrl ? (
-          <div
-            key={`fallback:${inputUrl}`}
-            className={`preview-image-frame preview-image-frame-fallback${enterClass}`}
-          >
-            <img
-              src={inputUrl}
-              alt={t("preview.inputAlt")}
-              draggable={false}
-              decoding="async"
-            />
-          </div>
-        ) : null}
-      </div>
+          ) : inputUrl ? (
+            <div
+              key={`${aspectRatio == null ? "fallback" : "frame"}:${inputUrl}`}
+              className={`preview-image-frame${aspectRatio == null ? " preview-image-frame-fallback" : ""}${enterClass}`}
+              style={
+                aspectRatio == null
+                  ? undefined
+                  : { ["--img-ar" as string]: String(aspectRatio) }
+              }
+            >
+              <img
+                src={inputUrl}
+                alt={t("preview.inputAlt")}
+                draggable={false}
+                decoding="async"
+              />
+            </div>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

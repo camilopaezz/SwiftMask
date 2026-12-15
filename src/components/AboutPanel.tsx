@@ -1,11 +1,14 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { APP_LINKS, licenseUrlFor } from "../lib/licenseUrls";
 import { MODEL_REGISTRY } from "../lib/models.generated";
 import { isNonCommercialModel } from "../lib/ncLicense";
-import { invokeGetRuntimeInfo } from "../lib/tauri";
-import { useSettingsStore } from "../stores/settingsStore";
+import { refreshRuntimeInfo, useSettingsStore } from "../stores/settingsStore";
 import { ExternalLinkButton } from "./ExternalLinkButton";
+
+const ncModeNames = MODEL_REGISTRY.filter(isNonCommercialModel)
+  .map((m) => m.name)
+  .join(" and ");
 
 export type AboutPanelProps = {
   visible: boolean;
@@ -14,27 +17,13 @@ export type AboutPanelProps = {
 export function AboutPanel({ visible }: AboutPanelProps) {
   const { t } = useTranslation();
   const runtimeInfo = useSettingsStore((s) => s.runtimeInfo);
-  const setRuntimeInfo = useSettingsStore((s) => s.setRuntimeInfo);
 
   useEffect(() => {
-    if (!visible || runtimeInfo) return;
-    invokeGetRuntimeInfo()
-      .then((info) => setRuntimeInfo(info))
-      .catch((err: unknown) => {
-        console.error("get_runtime_info failed", err);
-      });
-  }, [visible, runtimeInfo, setRuntimeInfo]);
+    if (visible && !runtimeInfo) void refreshRuntimeInfo();
+  }, [visible, runtimeInfo]);
 
   const appVersion = runtimeInfo?.app_version ?? "…";
   const ortVersion = runtimeInfo?.ort_version ?? "…";
-
-  const ncModeNames = useMemo(
-    () =>
-      MODEL_REGISTRY.filter((m) => isNonCommercialModel(m))
-        .map((m) => m.name)
-        .join(" and "),
-    [],
-  );
 
   return (
     <div className="about-panel" aria-hidden={!visible} inert={!visible}>

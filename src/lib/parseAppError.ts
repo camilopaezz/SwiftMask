@@ -34,13 +34,7 @@ function fromCodeMessage(
   message: unknown,
 ): AppErrorPayload | null {
   if (typeof code !== "string" || code.length === 0) return null;
-  const msg =
-    typeof message === "string"
-      ? message
-      : message == null
-        ? code
-        : String(message);
-  return { code, message: msg };
+  return { code, message: String(message ?? code) };
 }
 
 /**
@@ -52,38 +46,18 @@ export function parseAppError(err: unknown): AppErrorPayload {
     return { code: ERROR_CODES.unknown, message: "unknown error" };
   }
 
-  // Prefer Error before plain-object: `Error` is a record with `.message`.
-  if (err instanceof Error) {
-    const fromJson = tryParseJsonObject(err.message);
-    if (fromJson) return fromJson;
-    return classifyLegacyString(err.message);
-  }
-
-  if (typeof err === "string") {
-    const fromJson = tryParseJsonObject(err);
-    if (fromJson) return fromJson;
-    return classifyLegacyString(err);
-  }
+  if (err instanceof Error) err = err.message;
+  if (typeof err === "string")
+    return tryParseJsonObject(err) ?? classifyLegacyString(err);
 
   // Structured AppError / nested Tauri shapes.
   if (isRecord(err)) {
-    const direct = fromCodeMessage(err.code, err.message);
-    if (direct) return direct;
-
-    for (const key of ["error", "data", "payload"] as const) {
-      const nested = err[key];
-      if (isRecord(nested)) {
-        const parsed = fromCodeMessage(nested.code, nested.message);
-        if (parsed) return parsed;
-      }
+    for (const candidate of [err, err.error, err.data, err.payload]) {
+      if (!isRecord(candidate)) continue;
+      const parsed = fromCodeMessage(candidate.code, candidate.message);
+      if (parsed) return parsed;
     }
-
-    // Message-only object (partial event / mock).
-    if (typeof err.message === "string") {
-      const fromJson = tryParseJsonObject(err.message);
-      if (fromJson) return fromJson;
-      return classifyLegacyString(err.message);
-    }
+    if (typeof err.message === "string") return parseAppError(err.message);
   }
 
   return { code: ERROR_CODES.unknown, message: String(err) };

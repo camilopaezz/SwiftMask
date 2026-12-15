@@ -1,22 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  type QueueItem,
-  queueStore,
-  resolveQueuePreviewId,
-} from "./queueStore";
-
-function makeItem(overrides: Partial<QueueItem> & { id: string }): QueueItem {
-  return {
-    inputPath: `/tmp/${overrides.id}.png`,
-    outputPath: `/tmp/out/${overrides.id}.png`,
-    status: "pending",
-    progress: 0,
-    stage: null,
-    error: null,
-    jobId: null,
-    ...overrides,
-  };
-}
+import { makeItem } from "../test/fixtures";
+import { queueStore, resolveQueuePreview } from "./queueStore";
 
 describe("queueStore FIFO seq", () => {
   beforeEach(() => {
@@ -84,7 +68,7 @@ describe("queueStore FIFO seq", () => {
     expect(ids.slice(1)).toEqual(["p1"]);
   });
 
-  it("resolveQueuePreviewId prefers processing over selection", () => {
+  it("resolveQueuePreview prefers processing over selection", () => {
     queueStore
       .getState()
       .activateWithItems(
@@ -94,6 +78,6 @@ describe("queueStore FIFO seq", () => {
     queueStore.getState().select("a");
     // select pins — pin to a; processing still wins when pin cleared
     queueStore.getState().pin(null);
-    expect(resolveQueuePreviewId(queueStore.getState())).toBe("b");
+    expect(resolveQueuePreview(queueStore.getState())?.id).toBe("b");
   });
 });

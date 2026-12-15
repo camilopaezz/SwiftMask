@@ -19,7 +19,7 @@ export type DesktopNotifyDeps = {
    * and raise the main window.
    */
   sendNotification: (
-    options: { title: string; body?: string },
+    options: DesktopNotifyPayload,
     focusMainWindow: () => Promise<void>,
   ) => void;
   isBackground: () => Promise<boolean>;
@@ -46,7 +46,7 @@ async function defaultFocusMainWindow(): Promise<void> {
 }
 
 function defaultSendNotification(
-  options: { title: string; body?: string },
+  options: DesktopNotifyPayload,
   focusMainWindow: () => Promise<void>,
 ): void {
   // Prefer Web Notification so we can attach click → focus. The Tauri plugin's
@@ -69,11 +69,7 @@ function defaultSendNotification(
     console.error("desktop notification construct failed", err);
   }
   // Fallback: plugin path (no click handler).
-  sendNotification({
-    title: options.title,
-    body: options.body,
-    silent: true,
-  });
+  sendNotification({ ...options, silent: true });
 }
 
 const prodDeps: DesktopNotifyDeps = {
@@ -103,23 +99,13 @@ export async function maybeDesktopNotifyQueueFinished(
   try {
     if (!(await deps.isBackground())) return;
 
-    let granted = await deps.isPermissionGranted();
-    if (!granted) {
-      // Only request when still undetermined. If the OS already denied,
-      // requestPermission typically returns "denied" without a second prompt,
-      // but we still treat non-granted as a silent skip.
-      const permission = await deps.requestPermission();
-      granted = permission === "granted";
-    }
-    if (!granted) return;
+    if (
+      !(await deps.isPermissionGranted()) &&
+      (await deps.requestPermission()) !== "granted"
+    )
+      return;
 
-    deps.sendNotification(
-      {
-        title: payload.title,
-        body: payload.body,
-      },
-      deps.focusMainWindow,
-    );
+    deps.sendNotification(payload, deps.focusMainWindow);
   } catch (err) {
     console.error("desktop notification failed", err);
   }

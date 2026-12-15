@@ -1,28 +1,32 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import i18n from "../i18n";
-import { type ImageItem, imageStore } from "../stores/imageStore";
+import {
+  type ImageItem,
+  type ImageState,
+  imageStore,
+} from "../stores/imageStore";
 import { settingsStore } from "../stores/settingsStore";
-import { uiStore } from "../stores/uiStore";
 import { type FallbackInfo, formatFallbackNotice } from "./errorCopy";
 import { showFinishNotice } from "./finishNotice";
 import { isProcessableMode } from "./models";
 import { shouldProceedWithOverwrite } from "./overwrite";
-import { ERROR_CODES, parseAppError } from "./parseAppError";
+import {
+  type AppErrorPayload,
+  ERROR_CODES,
+  parseAppError,
+} from "./parseAppError";
 import { deriveOutputPath, resolveOutputDir } from "./path";
-import { showAppErrorNotice } from "./showAppErrorNotice";
+import { showAppNotice } from "./showAppErrorNotice";
 import {
   type InferenceDonePayload,
-  type InferenceErrorPayload,
   type InferenceFallbackPayload,
   type InferenceProgressPayload,
   invokeCancelInference,
   invokeEnsureDir,
   invokePathExists,
   invokeRemoveImageBackground,
-  listenInferenceDone,
-  listenInferenceError,
-  listenInferenceFallback,
-  listenInferenceProgress,
+  listenInference,
+  type ProcessingJob,
 } from "./tauri";
 
 export type ProcessSettings = { mode: string; outputDir: string | null };
@@ -30,12 +34,7 @@ export type ProcessSettings = { mode: string; outputDir: string | null };
 export type StartProcessDeps = {
   exists: (path: string) => Promise<boolean>;
   ask: (message: string) => Promise<boolean>;
-  removeBackground: (job: {
-    id: string;
-    inputPath: string;
-    outputPath: string;
-    modelId: string;
-  }) => Promise<void>;
+  removeBackground: (job: ProcessingJob) => Promise<void>;
   getSettings: () => ProcessSettings;
   ensureDir?: (path: string) => Promise<void>;
 };
@@ -51,138 +50,77 @@ export type StartProcessResult =
   | "already-processing"
   | "failed";
 
-/** True while overwrite confirm / start handoff is in flight (before status is processing). */
-let processGate = false;
-
-/**
- * True while cancel is waiting for the backend inference slot to free.
- * Keeps Process disabled even after optimistic "cancelled" status so a second
- * click cannot overlap the still-running worker (RAM spike).
- */
-let cancelGate = false;
-
-/**
- * Backend job id for the active run (UUID per Process click — not the image id).
- * Events are keyed on this so cancel → re-run cannot clobber the new job.
- */
-let activeRunId: string | null = null;
-
-/**
- * Run id of a cancel that has not been acknowledged yet. Cleared only on
- * success. Retries must reuse it: the first attempt nulls `activeRunId`, and
- * falling back to the image id is a stale cancel the backend ignores.
- */
-let pendingCancelRunId: string | null = null;
-
-/** Run ids the user cancelled; late done/error/progress for these are ignored. */
-const discardedRunIds = new Set<string>();
-
-/**
- * Soft GPU→CPU fallback for the active single-image run. Surfaced at terminal
- * via showFinishNotice (same preference as the queue path).
- */
-let lastSingleFallback: FallbackInfo | null = null;
-
-/**
- * Avoid double finish banners when both the inference:error event and the
- * invoke rejection path observe the same failure.
- */
-let singleTerminalNotified = false;
-
-/** Test-only: clear gate left open by aborted/timed-out startProcess. */
-export function resetProcessGateForTests(): void {
-  processGate = false;
-  cancelGate = false;
-  activeRunId = null;
-  pendingCancelRunId = null;
-  discardedRunIds.clear();
-  lastSingleFallback = null;
-  singleTerminalNotified = false;
-}
-
-/** Test-only: bind event handlers to a run id without going through startProcess. */
-export function setActiveRunIdForTests(runId: string | null): void {
-  activeRunId = runId;
-}
-
-/**
- * Resolve whether a backend event should mutate image state.
- *
- * - Prefer `activeRunId` when set (prod Process path).
- * - Fall back to matching `current.id` for tests that skip startProcess.
- * - Terminal events (done/error/fallback) remove discarded run ids so the set
- *   does not grow; progress leaves them (cancel may still hold the slot).
- * - Progress only applies while status is `processing` (no late resurrection).
- * - Done/error/fallback ignore already-cancelled UI (optimistic cancel).
- */
-function resolveRunEvent(
-  runId: string,
-  opts: { terminal: boolean; requireProcessing: boolean },
-): ImageItem | null {
-  if (discardedRunIds.has(runId)) {
-    if (opts.terminal) discardedRunIds.delete(runId);
-    return null;
-  }
-  const current = imageStore.getState().current;
-  if (!current) return null;
-
-  if (activeRunId !== null) {
-    if (runId !== activeRunId) return null;
-  } else if (current.id !== runId) {
-    return null;
-  }
-
-  if (opts.requireProcessing) {
-    if (current.status !== "processing") return null;
-  } else if (current.status === "cancelled") {
-    return null;
-  }
-
-  return current;
-}
-
-/** Domain busy: backend processing, cancel wait, or overwrite/start handoff. */
-export function isProcessBusy(): boolean {
+// A terminal event or optimistic cancel ends processing. A retry gets a new id.
+function acceptsEvent(runId: string) {
+  const { current } = imageStore.getState();
   return (
-    processGate ||
-    cancelGate ||
-    imageStore.getState().current?.status === "processing"
+    current?.status === "processing" && runId === (current.jobId ?? current.id)
   );
 }
 
-/** True while cancel is waiting for the backend slot (Process stays blocked). */
-export function isCancelPending(): boolean {
-  return cancelGate;
+export function isCancelPending({ current }: ImageState) {
+  return current?.status === "cancelled" && current.jobId !== undefined;
+}
+
+export function isProcessBusy(state = imageStore.getState()) {
+  return (
+    state.starting ||
+    state.current?.status === "processing" ||
+    isCancelPending(state)
+  );
+}
+
+function imageOutputPath(
+  item: Pick<ImageItem, "inputPath" | "defaultOutputDir">,
+  settings: ProcessSettings,
+) {
+  return deriveOutputPath(
+    item.inputPath,
+    resolveOutputDir(settings.outputDir, item.defaultOutputDir),
+    settings.mode,
+  );
+}
+
+const readyState = {
+  status: "ready",
+  progress: 0,
+  stage: null,
+  error: null,
+} as const;
+
+export function setCurrentImage(
+  inputPath: string,
+  settings: ProcessSettings,
+  defaultOutputDir: string | null = null,
+) {
+  imageStore.getState().set({
+    id: crypto.randomUUID(),
+    inputPath,
+    outputPath: imageOutputPath({ inputPath, defaultOutputDir }, settings),
+    ...readyState,
+    ...(defaultOutputDir ? { defaultOutputDir } : {}),
+  });
 }
 
 export function syncOutputPath(settings: ProcessSettings): void {
   const current = imageStore.getState().current;
   if (!current || isProcessBusy()) return;
-  const outputPath = deriveOutputPath(
-    current.inputPath,
-    resolveOutputDir(settings.outputDir, current.defaultOutputDir),
-    settings.mode,
-  );
+  const outputPath = imageOutputPath(current, settings);
   if (outputPath === current.outputPath) return;
 
   // If mode/output dir change after a successful run, the derived path is not
   // the last result file — drop "done" so compare / Show in folder do not lie.
-  if (current.status === "done") {
-    imageStore.getState().patch({
-      outputPath,
-      status: "ready",
-      progress: 0,
-      stage: null,
-      error: null,
-    });
-    return;
-  }
-
-  imageStore.getState().patch({ outputPath });
+  imageStore
+    .getState()
+    .patch(
+      current.status === "done"
+        ? { ...readyState, outputPath }
+        : { outputPath },
+    );
 }
 
 export async function startProcess(
-  deps: StartProcessDeps,
+  deps: StartProcessDeps = prodStartProcessDeps(),
 ): Promise<StartProcessResult> {
   const current = imageStore.getState().current;
   if (!current) return "no-image";
@@ -192,17 +130,11 @@ export async function startProcess(
   const { mode, models } = settingsStore.getState();
   if (!isProcessableMode(mode, models)) return "skipped";
 
-  processGate = true;
-  const startedId = current.id;
-  const inputPath = current.inputPath;
+  imageStore.setState({ starting: true });
 
   try {
     const settings = deps.getSettings();
-    const outputPath = deriveOutputPath(
-      inputPath,
-      resolveOutputDir(settings.outputDir, current.defaultOutputDir),
-      settings.mode,
-    );
+    const outputPath = imageOutputPath(current, settings);
 
     const proceed = await shouldProceedWithOverwrite(
       outputPath,
@@ -213,18 +145,17 @@ export async function startProcess(
 
     // Re-validate after await: drop/clear/second start must not drive a stale job.
     const latest = imageStore.getState().current;
-    if (!latest || latest.id !== startedId) return "skipped";
+    if (!latest || latest.id !== current.id) return "skipped";
     if (latest.status === "processing") return "already-processing";
-
-    const finalOutputPath = deriveOutputPath(
-      latest.inputPath,
-      resolveOutputDir(settings.outputDir, latest.defaultOutputDir),
-      settings.mode,
-    );
 
     const outputDir = resolveOutputDir(
       settings.outputDir,
       latest.defaultOutputDir,
+    );
+    const finalOutputPath = deriveOutputPath(
+      latest.inputPath,
+      outputDir,
+      settings.mode,
     );
     if (latest.defaultOutputDir && outputDir) {
       await (deps.ensureDir ?? invokeEnsureDir)(outputDir);
@@ -232,10 +163,9 @@ export async function startProcess(
 
     // Per-run id so late events from a cancelled attempt cannot match a re-run.
     const runId = crypto.randomUUID();
-    activeRunId = runId;
-    lastSingleFallback = null;
-    singleTerminalNotified = false;
     imageStore.getState().patch({
+      jobId: runId,
+      fallback: undefined,
       status: "processing",
       progress: 0,
       stage: "starting",
@@ -253,39 +183,11 @@ export async function startProcess(
       return "started";
     } catch (err: unknown) {
       // e.g. backend "already processing" — do not leave status stuck on processing.
-      if (activeRunId === runId) {
-        activeRunId = null;
-      }
-      const still = imageStore.getState().current;
-      if (still?.id === startedId && still.status === "processing") {
-        const parsed = parseAppError(err);
-        if (parsed.code === ERROR_CODES.cancelled) {
-          imageStore.getState().patch({
-            status: "cancelled",
-            stage: null,
-            error: null,
-          });
-        } else {
-          imageStore.getState().patch({
-            status: "error",
-            stage: null,
-            error: { code: parsed.code, message: parsed.message },
-          });
-          notifySingleTerminal(0, 1);
-        }
-      }
+      if (acceptsEvent(runId)) finishWithError(parseAppError(err));
       return "failed";
     }
   } finally {
-    processGate = false;
-    // Done/error events often land before this invoke returns. FileBlock (and
-    // anything else) that ORs isProcessBusy() into disabled state will still
-    // see processGate=true on that render and never re-read the gate unless we
-    // nudge store subscribers after clearing it (same pattern as cancelProcess).
-    const still = imageStore.getState().current;
-    if (still?.id === startedId) {
-      imageStore.getState().patch({ status: still.status });
-    }
+    imageStore.setState({ starting: false });
   }
 }
 
@@ -293,53 +195,44 @@ export async function startProcess(
  * Optimistically marks the UI cancelled, then waits for backend cancel to free
  * the inference slot before allowing another Process.
  */
-export async function cancelProcess(deps: CancelDeps): Promise<void> {
-  const current = imageStore.getState().current;
-  if (!current) return;
+export async function cancelProcess(
+  deps: CancelDeps = { cancelInference: invokeCancelInference },
+): Promise<void> {
+  const state = imageStore.getState();
+  const { current, patch } = state;
+  if (!current || (current.status !== "processing" && !isCancelPending(state)))
+    return;
 
-  const retrying = cancelGate && current.status === "cancelled";
-  if (current.status !== "processing" && !retrying) return;
-  if (cancelGate && !retrying) return;
-
-  const runId = pendingCancelRunId ?? activeRunId ?? current.id;
-  discardedRunIds.add(runId);
-  pendingCancelRunId = runId;
-  activeRunId = null;
-  cancelGate = true;
-  if (!retrying) {
-    imageStore.getState().patch({
-      status: "cancelled",
-      progress: 0,
-      stage: null,
-      error: null,
-    });
+  const jobId = current.jobId ?? current.id;
+  if (current.status === "processing") {
+    patch({ ...readyState, status: "cancelled", jobId, fallback: undefined });
   }
-  try {
-    await deps.cancelInference(runId);
-  } catch {
+  if (await requestCancel(deps, jobId)) {
+    if (imageStore.getState().current?.jobId === jobId)
+      patch({ jobId: undefined });
+  } else {
+    showAppNotice(
+      {
+        title: i18n.t("errors.cancelFailed.title"),
+        body: i18n.t("errors.cancelFailed.body"),
+      },
+      "error",
+      "cancel_failed",
+    );
+  }
+}
+
+/** Retry once with the original job id, even if the UI already says cancelled. */
+export async function requestCancel(deps: CancelDeps, jobId: string) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      await deps.cancelInference(runId);
+      await deps.cancelInference(jobId);
+      return true;
     } catch {
-      showAppErrorNotice(new Error("cancel failed"), {
-        copy: {
-          title: i18n.t("errors.cancelFailed.title"),
-          body: i18n.t("errors.cancelFailed.body"),
-        },
-        code: "cancel_failed",
-      });
-      const still = imageStore.getState().current;
-      if (still) {
-        imageStore.getState().patch({ status: still.status });
-      }
-      return;
+      // A failed IPC does not confirm that the worker released its slot.
     }
   }
-  cancelGate = false;
-  pendingCancelRunId = null;
-  const still = imageStore.getState().current;
-  if (still) {
-    imageStore.getState().patch({ status: still.status });
-  }
+  return false;
 }
 
 /** Returns false if clear was rejected because a process is busy. */
@@ -349,19 +242,8 @@ export function clearCurrent(): boolean {
   return true;
 }
 
-export function applyProgress(payload: {
-  id: string;
-  stage: string;
-  pct: number;
-}): void {
-  if (
-    !resolveRunEvent(payload.id, {
-      terminal: false,
-      requireProcessing: true,
-    })
-  ) {
-    return;
-  }
+export function applyProgress(payload: InferenceProgressPayload): void {
+  if (!acceptsEvent(payload.id)) return;
   imageStore.getState().patch({
     status: "processing",
     progress: payload.pct,
@@ -369,32 +251,19 @@ export function applyProgress(payload: {
   });
 }
 
-function notifySingleTerminal(succeeded: number, failed: number): void {
-  if (singleTerminalNotified) return;
-  if (succeeded + failed <= 0) return;
-  singleTerminalNotified = true;
-  showFinishNotice(succeeded, failed, lastSingleFallback);
-  lastSingleFallback = null;
-}
-
 /** @returns true if the done event was applied to image state. */
 export function applyDone(payload: InferenceDonePayload): boolean {
-  if (
-    !resolveRunEvent(payload.id, {
-      terminal: true,
-      requireProcessing: false,
-    })
-  ) {
-    return false;
-  }
-  imageStore.getState().patch({
+  if (!acceptsEvent(payload.id)) return false;
+  const { current, patch } = imageStore.getState();
+  patch({
+    jobId: undefined,
+    fallback: undefined,
     status: "done",
     progress: 100,
     stage: null,
     outputPath: payload.output_path,
   });
-  // Single-image Process is a 1-item queue terminal (plan: same OS/AppNotice path).
-  notifySingleTerminal(1, 0);
+  showFinishNotice(1, 0, current?.fallback ?? null);
   return true;
 }
 
@@ -403,34 +272,22 @@ export function applyError(payload: {
   code?: string;
   message: string;
 }): void {
-  if (
-    !resolveRunEvent(payload.id, {
-      terminal: true,
-      requireProcessing: false,
-    })
-  ) {
-    return;
-  }
-  const parsed =
-    typeof payload.code === "string" && payload.code.length > 0
-      ? { code: payload.code, message: payload.message }
-      : parseAppError(payload.message);
-  const code = parsed.code;
-  const message = parsed.message || payload.message;
-  if (code === ERROR_CODES.cancelled || message === "cancelled") {
-    imageStore.getState().patch({
-      status: "cancelled",
-      stage: null,
-      error: null,
-    });
-    return;
-  }
-  imageStore.getState().patch({
-    status: "error",
+  if (!acceptsEvent(payload.id)) return;
+  const parsed = parseAppError(payload);
+  finishWithError(parsed, parsed.message === "cancelled");
+}
+
+function finishWithError(error: AppErrorPayload, cancelled = false) {
+  const { current, patch } = imageStore.getState();
+  const stopped = error.code === ERROR_CODES.cancelled || cancelled;
+  patch({
+    status: stopped ? "cancelled" : "error",
     stage: null,
-    error: { code, message },
+    error: stopped ? null : error,
+    jobId: undefined,
+    fallback: undefined,
   });
-  notifySingleTerminal(0, 1);
+  if (!stopped) showFinishNotice(0, 1, current?.fallback ?? null);
 }
 
 /**
@@ -439,84 +296,39 @@ export function applyError(payload: {
  * Mid-run: soft AppNotice only — OS toast waits for done/error terminal.
  */
 export function applyFallback(payload: InferenceFallbackPayload): void {
-  // Non-terminal resolve so a mid-run fallback does not treat this as job end.
-  if (
-    !resolveRunEvent(payload.id, {
-      terminal: false,
-      requireProcessing: false,
-    })
-  ) {
-    return;
-  }
+  if (acceptsEvent(payload.id))
+    imageStore.getState().patch({ fallback: showFallback(payload) });
+}
 
-  lastSingleFallback = {
-    from_ep: payload.from_ep,
-    to_ep: payload.to_ep,
-    reason: payload.reason,
-  };
+export function showFallback(payload: InferenceFallbackPayload): FallbackInfo {
   const copy = formatFallbackNotice(
     payload.from_ep,
     payload.to_ep,
     payload.reason,
   );
-  uiStore.getState().showNotice({
-    severity: "warning",
-    title: copy.title,
-    body: copy.body,
-    code: "inference_fallback",
-  });
+  showAppNotice(copy, "warning", "inference_fallback");
+  return payload;
 }
 
-export async function initCurrentImageListeners(): Promise<() => void> {
-  const unsubs: Array<() => void> = [];
-  try {
-    unsubs.push(
-      await listenInferenceProgress((payload: InferenceProgressPayload) => {
-        applyProgress(payload);
-      }),
-    );
-    unsubs.push(
-      await listenInferenceDone((payload: InferenceDonePayload) => {
-        if (applyDone(payload)) {
-          settingsStore.getState().setLastJobTimings(payload.timings);
-        }
-      }),
-    );
-    unsubs.push(
-      await listenInferenceError((payload: InferenceErrorPayload) => {
-        applyError(payload);
-      }),
-    );
-    unsubs.push(
-      await listenInferenceFallback((payload: InferenceFallbackPayload) => {
-        applyFallback(payload);
-      }),
-    );
-  } catch (err) {
-    for (const u of unsubs) u();
-    throw err;
-  }
-  return () => {
-    for (const u of unsubs) u();
-  };
+export function initCurrentImageListeners() {
+  return listenInference({
+    progress: applyProgress,
+    error: applyError,
+    fallback: applyFallback,
+    done(payload) {
+      if (applyDone(payload))
+        settingsStore.setState({ lastJobTimings: payload.timings });
+    },
+  });
 }
 
 export function prodStartProcessDeps(): StartProcessDeps {
   return {
     // Native command — not plugin-fs — so arbitrary user paths work on Windows.
-    exists: (p) => invokePathExists(p),
-    ask: (msg) => ask(msg),
+    exists: invokePathExists,
+    ask,
     removeBackground: invokeRemoveImageBackground,
     ensureDir: invokeEnsureDir,
-    getSettings: () => {
-      const s = settingsStore.getState();
-      return { mode: s.mode, outputDir: s.outputDir };
-    },
-  };
-}
-
-export function prodCancelDeps(): CancelDeps {
-  return {
-    cancelInference: invokeCancelInference,
+    getSettings: settingsStore.getState,
   };
 }
