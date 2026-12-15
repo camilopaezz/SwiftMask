@@ -34,14 +34,9 @@ mod tests {
     async fn wait_until_idle_unblocks_on_release() {
         let state = DownloadState::new();
         state.try_acquire().unwrap();
-        let s = state.clone();
-        let waiter = tokio::spawn(async move {
-            s.wait_until_idle().await;
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        assert!(!waiter.is_finished());
-        state.release();
-        waiter.await.unwrap();
+        state
+            .assert_release_wakes_waiter(std::time::Duration::from_millis(20))
+            .await;
     }
 
     /// Stress the subscribe-before-check pattern: immediate release must not hang.
@@ -50,16 +45,9 @@ mod tests {
         for _ in 0..200 {
             let state = DownloadState::new();
             state.try_acquire().unwrap();
-            let s = state.clone();
-            let waiter = tokio::spawn(async move {
-                s.wait_until_idle().await;
-            });
-            // No artificial delay — maximize the race window with release.
-            state.release();
-            tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
-                .await
-                .expect("wait_until_idle hung (lost Notify wakeup)")
-                .unwrap();
+            state
+                .assert_release_wakes_waiter(std::time::Duration::ZERO)
+                .await;
         }
     }
 }

@@ -72,3 +72,22 @@ impl<T> Drop for SlotGuard<T> {
         self.0.release();
     }
 }
+
+#[cfg(test)]
+impl<T: Send + 'static> Slot<T> {
+    pub(crate) async fn assert_release_wakes_waiter(self: &Arc<Self>, delay: std::time::Duration) {
+        let state = self.clone();
+        let waiter = tokio::spawn(async move { state.wait_until_idle().await });
+        // Zero delay races registration against release to detect lost wakeups.
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+            assert!(!waiter.is_finished());
+        }
+        self.release();
+        tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("wait_until_idle hung")
+            .expect("waiter panicked");
+        assert!(!self.is_busy());
+    }
+}

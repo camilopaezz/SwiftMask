@@ -86,14 +86,9 @@ mod tests {
     async fn wait_until_idle_unblocks_on_release() {
         let state = ProcessingState::new();
         state.try_acquire("job-a").unwrap();
-        let s = Arc::clone(&state);
-        let waiter = tokio::spawn(async move {
-            s.wait_until_idle().await;
-        });
-        tokio::task::yield_now().await;
-        state.release();
-        waiter.await.expect("waiter panicked");
-        assert!(!state.is_busy());
+        state
+            .assert_release_wakes_waiter(std::time::Duration::from_millis(20))
+            .await;
     }
 
     /// Stress the subscribe-before-check pattern: immediate release must not hang.
@@ -102,16 +97,9 @@ mod tests {
         for _ in 0..200 {
             let state = ProcessingState::new();
             state.try_acquire("job-a").unwrap();
-            let s = Arc::clone(&state);
-            let waiter = tokio::spawn(async move {
-                s.wait_until_idle().await;
-            });
-            // No artificial delay — maximize the race window with release.
-            state.release();
-            tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
-                .await
-                .expect("wait_until_idle hung (lost Notify wakeup)")
-                .expect("waiter panicked");
+            state
+                .assert_release_wakes_waiter(std::time::Duration::ZERO)
+                .await;
         }
     }
 
@@ -121,17 +109,12 @@ mod tests {
         for i in 0..200 {
             let state = ProcessingState::new();
             state.try_acquire("job-old").unwrap();
-            let s = Arc::clone(&state);
             let new_id = format!("job-new-{i}");
             let acquirer = std::thread::spawn({
-                let s = Arc::clone(&s);
+                let s = Arc::clone(&state);
                 let new_id = new_id.clone();
                 move || {
-                    // Spin until slot free, then acquire.
-                    loop {
-                        if s.try_acquire(&new_id).is_ok() {
-                            break;
-                        }
+                    while s.try_acquire(&new_id).is_err() {
                         std::hint::spin_loop();
                     }
                 }

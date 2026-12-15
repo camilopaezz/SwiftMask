@@ -12,10 +12,6 @@ use crate::download::{DownloadSlotGuard, DownloadState};
 use crate::error::AppError;
 use crate::events::{ModelDownloadPayload, MODEL_DOWNLOAD};
 
-fn is_cancelled(err: &AppError) -> bool {
-    matches!(err, AppError::Cancelled)
-}
-
 // ======================================================================
 // Checksum sources:
 //   isnet-general-use      : MD5 fc16ebd8b0c10d971d3513d564d01e29 (rembg), SHA-256 computed locally
@@ -299,14 +295,14 @@ pub async fn download_model(
     // Best-effort: reclaim disk from prior High-mode filename after model swap.
     purge_legacy_orphan_model_files(&cache_dir);
 
-    let mut last_stage = String::new();
+    let mut last_stage = "";
     let mut last_pct = -1.0f32;
-    let mut on_progress = |stage: &str, pct: f32| {
+    let mut on_progress = |stage: &'static str, pct: f32| {
         let pct = pct.clamp(0.0, 100.0);
-        if !should_emit_progress(&last_stage, last_pct, stage, pct) {
+        if !should_emit_progress(last_stage, last_pct, stage, pct) {
             return;
         }
-        stage.clone_into(&mut last_stage);
+        last_stage = stage;
         last_pct = pct;
         let _ = app.emit(
             MODEL_DOWNLOAD,
@@ -321,13 +317,10 @@ pub async fn download_model(
     // Intact cache hit: verify, then skip re-download. Corrupt/partial finals
     // are removed so we never treat an empty Windows write as ready.
     if file_path.exists() {
-        state.check_cancel()?;
-        match verify_model_file(model, &file_path, &mut on_progress, Some(state)).await {
+        match verify_model_file(model, &file_path, &mut on_progress, state).await {
             Ok(()) => return Ok(()),
+            Err(AppError::Cancelled) => return Err(AppError::Cancelled),
             Err(e) => {
-                if is_cancelled(&e) {
-                    return Err(e);
-                }
                 log::warn!(
                     "cached model {} failed verification, re-downloading: {}",
                     model.id,
@@ -338,18 +331,15 @@ pub async fn download_model(
         }
     }
 
-    download_to_file(model, &file_path, on_progress, Some(state)).await
+    download_to_file(model, &file_path, on_progress, state).await
 }
 
-async fn download_to_file<F>(
+async fn download_to_file(
     model: &ModelEntry,
     file_path: &Path,
-    mut on_progress: F,
-    cancel: Option<&DownloadState>,
-) -> Result<(), AppError>
-where
-    F: FnMut(&str, f32) + Send,
-{
+    mut on_progress: impl FnMut(&'static str, f32) + Send,
+    cancel: &DownloadState,
+) -> Result<(), AppError> {
     let client = reqwest::Client::builder()
         .use_rustls_tls()
         .user_agent(concat!("SwiftMask/", env!("CARGO_PKG_VERSION")))
@@ -361,7 +351,7 @@ where
     let partial_path = partial_path_for(file_path);
     let mut attempt = 0;
     loop {
-        check_cancel(cancel)?;
+        cancel.check_cancel()?;
         // A failed rename (e.g. Windows AV lock) may leave a complete file.
         let reuse = if is_nonempty_file(&partial_path) {
             match verify_model_file(model, &partial_path, &mut on_progress, cancel).await {
@@ -379,16 +369,12 @@ where
         let verified = if reuse {
             Ok(())
         } else {
-            async {
-                try_download(&client, model, &partial_path, &mut on_progress, cancel).await?;
-                verify_model_file(model, &partial_path, &mut on_progress, cancel).await
-            }
-            .await
+            download_and_verify(&client, model, &partial_path, &mut on_progress, cancel).await
         };
 
         let err = match verified {
             Ok(()) => {
-                check_cancel(cancel)?;
+                cancel.check_cancel()?;
                 match finalize_model_file(&partial_path, file_path).await {
                     Ok(()) => return Ok(()),
                     Err(err) => {
@@ -414,26 +400,19 @@ where
         if attempt == 2 {
             return Err(err);
         }
-        check_cancel(cancel)?;
+        cancel.check_cancel()?;
         tokio::time::sleep(Duration::from_secs(2u64.pow(attempt))).await;
         attempt += 1;
     }
 }
 
-fn check_cancel(cancel: Option<&DownloadState>) -> Result<(), AppError> {
-    cancel.map_or(Ok(()), DownloadState::check_cancel)
-}
-
-async fn verify_model_file<F>(
+async fn verify_model_file(
     model: &ModelEntry,
     file_path: &Path,
-    on_progress: &mut F,
-    cancel: Option<&DownloadState>,
-) -> Result<(), AppError>
-where
-    F: FnMut(&str, f32) + Send,
-{
-    check_cancel(cancel)?;
+    on_progress: &mut (impl FnMut(&'static str, f32) + Send),
+    cancel: &DownloadState,
+) -> Result<(), AppError> {
+    cancel.check_cancel()?;
 
     // Reject empty/truncated files early (common after a killed Windows download).
     let meta =
@@ -462,17 +441,14 @@ where
     )))
 }
 
-async fn try_download<F>(
+async fn download_and_verify(
     client: &reqwest::Client,
     model: &ModelEntry,
     file_path: &Path,
-    on_progress: &mut F,
-    cancel: Option<&DownloadState>,
-) -> Result<(), AppError>
-where
-    F: FnMut(&str, f32) + Send,
-{
-    check_cancel(cancel)?;
+    on_progress: &mut (impl FnMut(&'static str, f32) + Send),
+    cancel: &DownloadState,
+) -> Result<(), AppError> {
+    cancel.check_cancel()?;
 
     let response = client
         .get(&model.download_url)
@@ -504,7 +480,7 @@ where
     on_progress("download", 0.0);
 
     while let Some(chunk) = stream.next().await {
-        check_cancel(cancel)?;
+        cancel.check_cancel()?;
         let chunk = chunk.map_err(|e| crate::error::network_error(format!("stream error: {e}")))?;
         file.write_all(&chunk)
             .await
@@ -533,10 +509,10 @@ where
     drop(file);
 
     on_progress("download", 100.0);
-    Ok(())
+    verify_model_file(model, file_path, on_progress, cancel).await
 }
 
-pub fn sha256_file(path: &PathBuf) -> Result<String, AppError> {
+pub fn sha256_file(path: &Path) -> Result<String, AppError> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
@@ -815,7 +791,7 @@ mod tests {
                 "verify" => verified = true,
                 _ => {}
             },
-            None,
+            &DownloadState::default(),
         )
         .await
         .unwrap();
@@ -855,7 +831,7 @@ mod tests {
         );
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("test.bin");
-        let err = download_to_file(&model, &path, |_, _| {}, None)
+        let err = download_to_file(&model, &path, |_, _| {}, &DownloadState::default())
             .await
             .expect_err("download should fail on SHA mismatch");
         assert!(
@@ -900,9 +876,9 @@ mod tests {
         let path_for_task = path.clone();
         let dl = {
             let s = state.clone();
-            tokio::spawn(async move {
-                download_to_file(&model, &path_for_task, |_, _| {}, Some(&s)).await
-            })
+            tokio::spawn(
+                async move { download_to_file(&model, &path_for_task, |_, _| {}, &s).await },
+            )
         };
         // Cancel only once bytes have hit disk. A fixed sleep raced HTTP client
         // startup (rustls platform verifier) under parallel test load.
@@ -915,7 +891,7 @@ mod tests {
         .expect("download never wrote to the partial file");
         state.cancel();
         let err = dl.await.unwrap().expect_err("expected cancelled");
-        assert!(is_cancelled(&err), "got {err}");
+        assert!(matches!(err, AppError::Cancelled), "got {err}");
         assert!(!path.exists());
         assert!(
             is_nonempty_file(&partial),
@@ -952,11 +928,11 @@ mod tests {
                     }
                 }
             },
-            Some(&state),
+            &state,
         )
         .await
         .expect_err("expected cancelled after verify");
-        assert!(is_cancelled(&err), "got {err}");
+        assert!(matches!(err, AppError::Cancelled), "got {err}");
         assert!(!path.exists(), "finalize should be skipped");
         assert!(
             is_nonempty_file(&partial),
@@ -979,9 +955,10 @@ mod tests {
         state.try_acquire().unwrap();
         let s = state.clone();
         let path_for_task = path.clone();
-        let dl = tokio::spawn(async move {
-            download_to_file(&model, &path_for_task, |_, _| {}, Some(&s)).await
-        });
+        let dl =
+            tokio::spawn(
+                async move { download_to_file(&model, &path_for_task, |_, _| {}, &s).await },
+            );
         // Wait until finalize has produced the final path (deterministic happens-before),
         // then cancel — flag is too late to abort a completed transfer.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -1015,7 +992,7 @@ mod tests {
         assert!(err.to_string().contains("download already in progress"));
 
         state.release();
-        download_to_file(&model, &path, |_, _| {}, None)
+        download_to_file(&model, &path, |_, _| {}, &state)
             .await
             .unwrap();
         handle.abort();
