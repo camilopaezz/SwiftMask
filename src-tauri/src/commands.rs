@@ -20,61 +20,70 @@ use crate::job::{JobDeps, JobSink, ProcessingJob};
 use crate::models::ModelMeta;
 use crate::processing::{ProcessingSlotGuard, ProcessingState};
 
-struct AppJobSink {
-    app: AppHandle,
-    id: String,
+struct AppJobSink<'a> {
+    app: &'a AppHandle,
+    id: &'a str,
 }
 
-impl JobSink for AppJobSink {
-    fn on_progress(&self, stage: &str, pct: f32) -> Result<(), AppError> {
+impl AppJobSink<'_> {
+    fn emit(&self, event: &str, payload: impl serde::Serialize + Clone) -> Result<(), AppError> {
         self.app
-            .emit(
-                INFERENCE_PROGRESS,
-                InferenceProgressPayload {
-                    id: self.id.clone(),
-                    stage: stage.to_string(),
-                    pct,
-                },
-            )
+            .emit(event, payload)
             .map_err(|e| crate::error::inference_error(e.to_string()))
     }
 
-    fn on_done(&self, output_path: &str, timings: &JobTimings) -> Result<(), AppError> {
-        self.app
-            .emit(
-                INFERENCE_DONE,
-                InferenceDonePayload {
-                    id: self.id.clone(),
-                    output_path: output_path.to_string(),
-                    timings: timings.clone(),
-                },
-            )
-            .map_err(|e| crate::error::inference_error(e.to_string()))
-    }
-
-    fn on_error(&self, err: &AppError) {
+    fn emit_error(&self, code: &str, message: &str) {
         let _ = self.app.emit(
             INFERENCE_ERROR,
             InferenceErrorPayload {
-                id: self.id.clone(),
-                code: crate::error::error_code(err).to_string(),
-                message: crate::error::error_message(err),
+                id: self.id,
+                code,
+                message,
             },
+        );
+    }
+}
+
+impl JobSink for AppJobSink<'_> {
+    fn on_progress(&self, stage: &str, pct: f32) -> Result<(), AppError> {
+        self.emit(
+            INFERENCE_PROGRESS,
+            InferenceProgressPayload {
+                id: self.id,
+                stage,
+                pct,
+            },
+        )
+    }
+
+    fn on_done(&self, output_path: &str, timings: &JobTimings) -> Result<(), AppError> {
+        self.emit(
+            INFERENCE_DONE,
+            InferenceDonePayload {
+                id: self.id,
+                output_path,
+                timings,
+            },
+        )
+    }
+
+    fn on_error(&self, err: &AppError) {
+        self.emit_error(
+            crate::error::error_code(err),
+            &crate::error::error_message(err),
         );
     }
 
     fn on_fallback(&self, reason: &str, from_ep: &str, to_ep: &str) -> Result<(), AppError> {
-        self.app
-            .emit(
-                INFERENCE_FALLBACK,
-                InferenceFallbackPayload {
-                    id: self.id.clone(),
-                    reason: reason.to_string(),
-                    from_ep: from_ep.to_string(),
-                    to_ep: to_ep.to_string(),
-                },
-            )
-            .map_err(|e| crate::error::inference_error(e.to_string()))
+        self.emit(
+            INFERENCE_FALLBACK,
+            InferenceFallbackPayload {
+                id: self.id,
+                reason,
+                from_ep,
+                to_ep,
+            },
+        )
     }
 }
 
@@ -87,7 +96,6 @@ pub async fn detect_gpu() -> Result<GpuInfo, AppError> {
 
 #[tauri::command]
 pub async fn run_benchmark(app: AppHandle) -> Result<BenchmarkResult, AppError> {
-    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || crate::gpu::run_benchmark(&app))
         .await
         .map_err(|e| crate::error::inference_error(e.to_string()))?
@@ -105,11 +113,7 @@ pub async fn set_ep(app: AppHandle, ep: String) -> Result<(), AppError> {
             ep
         )));
     }
-    let mut config = crate::config::load_config(&app)?;
-    config.execution_provider = Some(normalized);
-    crate::config::save_config(&app, &config)?;
-    crate::inference::invalidate_all_sessions();
-    Ok(())
+    crate::gpu::persist_ep(&app, &normalized)
 }
 
 #[tauri::command]
@@ -143,34 +147,24 @@ pub async fn remove_image_background(
     args: ProcessingJob,
 ) -> Result<(), AppError> {
     state.try_acquire(&args.id)?;
-    let processing_state = state.inner().clone();
-    // Clone for JoinError recovery — the blocking task moves its own copy.
-    let processing_state_for_join = processing_state.clone();
-    let app_handle = app.clone();
+    // Acquire the guard before scheduling so dropping an unstarted task also frees the slot.
+    let guard = ProcessingSlotGuard(state.inner().clone());
     tauri::async_runtime::spawn_blocking(move || {
-        // Always clear busy — success, cancel, error, or panic inside catch_unwind.
-        let _guard = ProcessingSlotGuard(processing_state.clone());
-        let job_id = args.id.clone();
+        let _guard = guard;
+        let sink = AppJobSink {
+            app: &app,
+            id: &args.id,
+        };
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            let sink = AppJobSink {
-                app: app_handle.clone(),
-                id: args.id.clone(),
-            };
-            let app_for_ep = app_handle.clone();
-            let app_for_ready = app_handle.clone();
-            let app_for_load = app_handle.clone();
-            let execution_provider =
-                || Ok(crate::config::load_config(&app_for_ep)?.execution_provider());
-            let model_is_ready = |model: &crate::models::ModelEntry| {
-                crate::models::model_is_cached(&app_for_ready, model)
-            };
+            let execution_provider = || Ok(crate::config::load_config(&app)?.execution_provider());
+            let model_is_ready =
+                |model: &crate::models::ModelEntry| crate::models::model_is_cached(&app, model);
             let load_model_bytes = |model: &crate::models::ModelEntry| {
                 if model.bundled {
                     Ok(crate::inference::U2NETP_MODEL_BYTES.to_vec())
                 } else {
                     Ok(std::fs::read(crate::models::model_cache_path(
-                        &app_for_load,
-                        model,
+                        &app, model,
                     )?)?)
                 }
             };
@@ -191,7 +185,7 @@ pub async fn remove_image_background(
                 gpu_oom: &crate::inference::GPU_OOM_MEMO,
                 eps: &crate::job::ProbedEps,
             };
-            crate::job::run(&args, &processing_state, &deps)
+            crate::job::run(&args, &_guard.0, &deps)
         }));
         match result {
             Ok(Ok(())) => {}
@@ -208,25 +202,12 @@ pub async fn remove_image_background(
                 // committed GPU/system memory. Destroy the cache so the idle
                 // process does not keep multi-GB around.
                 crate::inference::invalidate_all_sessions();
-                let _ = app_handle.emit(
-                    INFERENCE_ERROR,
-                    InferenceErrorPayload {
-                        id: job_id,
-                        code: crate::error::code::UNKNOWN.to_string(),
-                        message: "worker panic".to_string(),
-                    },
-                );
+                sink.emit_error(crate::error::code::UNKNOWN, "worker panic");
             }
         }
     })
     .await
-    .map_err(|e| {
-        // JoinError path: worker may have panicked before `_guard` ran, or
-        // the runtime aborted the task — ensure the slot is free either way.
-        processing_state_for_join.release();
-        crate::error::inference_error(e.to_string())
-    })?;
-    Ok(())
+    .map_err(|e| crate::error::inference_error(e.to_string()))
 }
 
 #[tauri::command]
@@ -263,48 +244,23 @@ pub async fn path_exists(path: String) -> bool {
 
 #[tauri::command]
 pub async fn pick_output_dir(app: AppHandle) -> Result<Option<String>, AppError> {
-    let config = crate::config::load_config(&app)?;
-    let current_dir = config
+    let current_dir = crate::config::load_config(&app)?
         .output_dir
-        .as_ref()
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
 
-    let dialog = app.dialog().file();
-    let dialog = if let Some(dir) = current_dir {
-        dialog.set_directory(dir)
-    } else {
-        dialog
-    };
-
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    dialog.pick_folder(move |path| {
-        let _ = tx.send(path);
-    });
-
-    let path = rx.await.ok().flatten();
-
-    if let Some(path) = path {
-        let path_buf = path
-            .into_path()
-            .map_err(|e| AppError::Dialog(format!("invalid path: {}", e)))?;
-        let path_str = path_buf.to_string_lossy().into_owned();
-        let mut config = crate::config::load_config(&app)?;
-        config.output_dir = Some(path_str.clone());
-        crate::config::save_config(&app, &config)?;
-        Ok(Some(path_str))
-    } else {
-        Ok(None)
+    let picked = choose_folder(&app, current_dir).await?;
+    if picked.is_some() {
+        // Reload after the dialog in case another setting changed.
+        crate::config::update_config(&app, |config| config.output_dir = picked.clone())?;
     }
+    Ok(picked)
 }
 
 /// Clear custom output directory so outputs land next to each input again.
 #[tauri::command]
 pub async fn clear_output_dir(app: AppHandle) -> Result<(), AppError> {
-    let mut config = crate::config::load_config(&app)?;
-    config.output_dir = None;
-    crate::config::save_config(&app, &config)?;
-    Ok(())
+    crate::config::update_config(&app, |config| config.output_dir = None)
 }
 
 #[tauri::command]
@@ -313,10 +269,6 @@ pub async fn get_runtime_info() -> Result<RuntimeInfo, AppError> {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         ort_version: format!("1.{}", ort::MINOR_VERSION),
     })
-}
-
-fn is_image_filename(name: &str) -> bool {
-    crate::image_ext::is_image_filename(name)
 }
 
 /// Top-level image paths only (non-recursive). Hidden files skipped.
@@ -336,15 +288,10 @@ pub async fn list_folder_images(path: String) -> Result<Vec<String>, AppError> {
         if !file_type.is_file() {
             continue;
         }
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str.starts_with('.') {
-            continue;
+        let path = entry.path();
+        if crate::image_ext::is_visible_image(&path) {
+            out.push(path.to_string_lossy().into_owned());
         }
-        if !is_image_filename(&name_str) {
-            continue;
-        }
-        out.push(entry.path().to_string_lossy().into_owned());
     }
     out.sort();
     Ok(out)
@@ -362,7 +309,6 @@ pub async fn path_is_dir(path: String) -> bool {
     std::path::Path::new(&path).is_dir()
 }
 
-/// Folder picker that does **not** write Settings output_dir (batch open folder).
 #[tauri::command]
 pub async fn watch_folder_start(app: AppHandle, path: String) -> Result<(), AppError> {
     crate::folder_watch::start_watch(app, path)
@@ -376,7 +322,17 @@ pub async fn watch_folder_stop(app: AppHandle) -> Result<(), AppError> {
 
 #[tauri::command]
 pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, AppError> {
-    let dialog = app.dialog().file();
+    choose_folder(&app, None).await
+}
+
+async fn choose_folder(
+    app: &AppHandle,
+    initial: Option<PathBuf>,
+) -> Result<Option<String>, AppError> {
+    let mut dialog = app.dialog().file();
+    if let Some(dir) = initial {
+        dialog = dialog.set_directory(dir);
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     dialog.pick_folder(move |path| {
         let _ = tx.send(path);

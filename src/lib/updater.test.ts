@@ -22,50 +22,31 @@ vi.mock("@tauri-apps/plugin-process", () => ({
   relaunch: (...args: unknown[]) => relaunchMock(...args),
 }));
 
-function makeUpdate(
-  overrides: Partial<{
-    version: string;
-    currentVersion: string;
-    body?: string;
-    date?: string;
-    downloadAndInstall: ReturnType<typeof vi.fn>;
-  }> = {},
-) {
-  return {
-    version: overrides.version ?? "1.2.3",
-    currentVersion: overrides.currentVersion ?? "1.0.0",
-    body: overrides.body,
-    date: overrides.date,
-    downloadAndInstall:
-      overrides.downloadAndInstall ?? vi.fn().mockResolvedValue(undefined),
-  };
-}
-
 describe("applyDownloadEvent", () => {
   it("tracks started, progress, and finished", () => {
     const started = applyDownloadEvent(
       { downloaded: 0 },
       { event: "Started", data: { contentLength: 200 } },
     );
-    expect(started.progress.phase).toBe("started");
-    expect(started.progress.percent).toBe(0);
+    expect(started.phase).toBe("started");
+    expect(started.percent).toBe(0);
 
-    const mid = applyDownloadEvent(started.next, {
+    const mid = applyDownloadEvent(started, {
       event: "Progress",
       data: { chunkLength: 50 },
     });
-    expect(mid.progress.downloaded).toBe(50);
-    expect(mid.progress.percent).toBe(25);
+    expect(mid.downloaded).toBe(50);
+    expect(mid.percent).toBe(25);
 
-    const more = applyDownloadEvent(mid.next, {
+    const more = applyDownloadEvent(mid, {
       event: "Progress",
       data: { chunkLength: 150 },
     });
-    expect(more.progress.percent).toBe(100);
+    expect(more.percent).toBe(100);
 
-    const done = applyDownloadEvent(more.next, { event: "Finished" });
-    expect(done.progress.phase).toBe("finished");
-    expect(done.progress.percent).toBe(100);
+    const done = applyDownloadEvent(more, { event: "Finished" });
+    expect(done.phase).toBe("finished");
+    expect(done.percent).toBe(100);
   });
 
   it("omits percent when content length is unknown", () => {
@@ -73,12 +54,12 @@ describe("applyDownloadEvent", () => {
       { downloaded: 0 },
       { event: "Started", data: {} },
     );
-    expect(started.progress.percent).toBeUndefined();
-    const mid = applyDownloadEvent(started.next, {
+    expect(started.percent).toBeUndefined();
+    const mid = applyDownloadEvent(started, {
       event: "Progress",
       data: { chunkLength: 10 },
     });
-    expect(mid.progress.percent).toBeUndefined();
+    expect(mid.percent).toBeUndefined();
   });
 });
 
@@ -102,12 +83,12 @@ describe("checkForUpdate", () => {
 
   it("returns available with info", async () => {
     isTauriMock.mockReturnValue(true);
-    const update = makeUpdate({ version: "9.9.9" });
+    const update = { version: "9.9.9" };
     checkMock.mockResolvedValue(update);
     const result = await checkForUpdate();
     expect(result.status).toBe("available");
     if (result.status === "available") {
-      expect(result.info.version).toBe("9.9.9");
+      expect(result.update.version).toBe("9.9.9");
       expect(result.update).toBe(update);
     }
   });
@@ -127,7 +108,7 @@ describe("installUpdateAndRelaunch", () => {
         onEvent?.({ event: "Finished" });
       },
     );
-    const update = makeUpdate({ downloadAndInstall }) as never;
+    const update = { downloadAndInstall };
     const progress: number[] = [];
     await installUpdateAndRelaunch(update, (p) => {
       if (p.percent != null) progress.push(p.percent);
@@ -141,7 +122,7 @@ describe("installUpdateAndRelaunch", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     relaunchMock.mockRejectedValue(new Error("process exiting"));
     const downloadAndInstall = vi.fn().mockResolvedValue(undefined);
-    const update = makeUpdate({ downloadAndInstall }) as never;
+    const update = { downloadAndInstall };
     await expect(installUpdateAndRelaunch(update)).resolves.toBeUndefined();
     expect(downloadAndInstall).toHaveBeenCalledOnce();
     expect(relaunchMock).toHaveBeenCalledOnce();

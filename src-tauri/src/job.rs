@@ -4,6 +4,7 @@ use ndarray::{Array4, ArrayD};
 
 use crate::error::AppError;
 use crate::events::{JobTimings, StageTiming};
+use crate::inference::EP_CPU;
 use crate::processing::ProcessingState;
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -62,28 +63,7 @@ impl EpAvailability for ProbedEps {
 }
 
 fn ep_is_cpu(ep: &str) -> bool {
-    ep.eq_ignore_ascii_case(crate::inference::EP_CPU)
-}
-
-struct StageTimer {
-    stage: &'static str,
-    start: Instant,
-}
-
-impl StageTimer {
-    fn start(stage: &'static str) -> Self {
-        Self {
-            stage,
-            start: Instant::now(),
-        }
-    }
-
-    fn finish(self) -> StageTiming {
-        StageTiming {
-            stage: self.stage.into(),
-            seconds: self.start.elapsed().as_secs_f64(),
-        }
-    }
+    ep.eq_ignore_ascii_case(EP_CPU)
 }
 
 pub fn run(
@@ -91,11 +71,7 @@ pub fn run(
     state: &ProcessingState,
     deps: &JobDeps<'_>,
 ) -> Result<(), AppError> {
-    let result = run_inner(job, state, deps);
-    if let Err(ref err) = result {
-        deps.sink.on_error(err);
-    }
-    result
+    run_inner(job, state, deps).inspect_err(|err| deps.sink.on_error(err))
 }
 
 fn run_inner(
@@ -105,6 +81,15 @@ fn run_inner(
 ) -> Result<(), AppError> {
     let job_start = Instant::now();
     let mut stages = Vec::new();
+    let start_stage = |stage: &'static str, pct| -> Result<_, AppError> {
+        deps.sink.on_progress(stage, pct)?;
+        state.check_cancel()?;
+        let start = Instant::now();
+        Ok(move || StageTiming {
+            stage: stage.into(),
+            seconds: start.elapsed().as_secs_f64(),
+        })
+    };
 
     state.check_cancel()?;
 
@@ -113,116 +98,82 @@ fn run_inner(
         return Err(crate::error::model_not_ready(&job.model_id));
     }
 
-    deps.sink.on_progress("decoding", 10.0)?;
-    state.check_cancel()?;
-    let timer = StageTimer::start("decoding");
+    let timer = start_stage("decoding", 10.0)?;
     let image_bytes = std::fs::read(&job.input_path)
         .map_err(|e| crate::error::image_decode_error(format!("open input: {e}")))?;
     let img = crate::image_io::decode(&image_bytes)?;
     drop(image_bytes);
     let original_size = (img.width(), img.height());
-    stages.push(timer.finish());
+    stages.push(timer());
 
-    deps.sink.on_progress("preprocessing", 20.0)?;
-    state.check_cancel()?;
-    let timer = StageTimer::start("preprocessing");
+    let timer = start_stage("preprocessing", 20.0)?;
     // Convert once up front: the encoder needs RGB8 anyway, and resizing RGB8
     // avoids a second full-resolution conversion inside preprocess. For RGB8
     // sources (most JPEGs) into_rgb8 is a move, not a copy.
     let rgb = img.into_rgb8();
     let tensor = crate::pipeline::preprocess_rgb(model, &rgb)?;
-    stages.push(timer.finish());
+    stages.push(timer());
 
-    deps.sink.on_progress("inferring", 50.0)?;
-    state.check_cancel()?;
-    let timer_infer = StageTimer::start("inferring");
+    let timer_infer = start_stage("inferring", 50.0)?;
     let ep = (deps.execution_provider)()?;
-    // Known before trying: this model ran out of GPU memory recently, or the
-    // GPU provider doesn't work on this machine.
-    let skip_reason = if ep_is_cpu(&ep) {
-        None
-    } else if deps.gpu_oom.contains(&job.model_id, &ep) {
-        log::info!(
-            "'{}' ran out of memory on '{ep}' earlier; running on {}",
-            job.model_id,
-            crate::inference::EP_CPU
-        );
-        Some(FALLBACK_OOM)
-    } else if let Err(u) = deps.eps.status(&ep) {
-        log::info!(
-            "'{ep}' is unavailable ({}); running on {}",
-            u.kind,
-            crate::inference::EP_CPU
-        );
-        Some(FALLBACK_UNAVAILABLE)
-    } else {
-        None
-    };
-    // Scope so the preprocess tensor (e.g. ~12 MiB at 1024², ~3 MiB at 512²) is
-    // dropped before postprocess on success. Multi-GB pressure is the ORT
-    // session, released inside with_session when the infer closure returns.
+    // A cached GPU failure skips the attempt (and its timing) entirely.
     let output = 'infer: {
         let tensor = tensor;
-        let reason = match skip_reason {
-            Some(reason) => reason,
-            None => match (deps.run_inference)(&job.model_id, &ep, &tensor) {
-                Ok(output) => {
-                    stages.push(timer_infer.finish());
-                    break 'infer output;
-                }
-                Err(e) if ep_is_cpu(&ep) => return Err(e),
+        let cpu = ep_is_cpu(&ep);
+        let reason = if !cpu && deps.gpu_oom.contains(&job.model_id, &ep) {
+            log::info!(
+                "'{}' ran out of memory on '{ep}' earlier; running on {EP_CPU}",
+                job.model_id
+            );
+            FALLBACK_OOM
+        } else if let Some(Err(u)) = (!cpu).then(|| deps.eps.status(&ep)) {
+            log::info!("'{ep}' is unavailable ({}); running on {EP_CPU}", u.kind);
+            FALLBACK_UNAVAILABLE
+        } else {
+            let result = (deps.run_inference)(&job.model_id, &ep, &tensor);
+            stages.push(timer_infer());
+            match result {
+                Ok(output) => break 'infer output,
+                Err(e) if cpu => return Err(e),
                 Err(e) if crate::inference::is_likely_oom(&e) => {
-                    stages.push(timer_infer.finish());
                     deps.gpu_oom.mark(&job.model_id, &ep);
-                    log::warn!(
-                        "inference OOM on execution provider '{ep}'; retrying on {}",
-                        crate::inference::EP_CPU
-                    );
+                    log::warn!("inference OOM on execution provider '{ep}'; retrying on {EP_CPU}");
                     FALLBACK_OOM
                 }
                 Err(AppError::EpUnavailable(detail)) => {
-                    stages.push(timer_infer.finish());
                     deps.eps.mark_unavailable(&ep, &detail);
                     log::warn!(
-                        "execution provider '{ep}' failed to start; retrying on {}: {detail}",
-                        crate::inference::EP_CPU
+                        "execution provider '{ep}' failed to start; retrying on {EP_CPU}: {detail}"
                     );
                     FALLBACK_UNAVAILABLE
                 }
                 Err(e) => return Err(e),
-            },
+            }
         };
         state.check_cancel()?;
-        deps.sink
-            .on_fallback(reason, &ep, crate::inference::EP_CPU)?;
+        deps.sink.on_fallback(reason, &ep, EP_CPU)?;
         // Sink may cancel during on_fallback; re-check before progress/CPU work.
         state.check_cancel()?;
-        deps.sink.on_progress("inferring-cpu", 50.0)?;
-        state.check_cancel()?;
-        let timer_cpu = StageTimer::start("inferring-cpu");
-        let output = (deps.run_inference)(&job.model_id, crate::inference::EP_CPU, &tensor)?;
-        stages.push(timer_cpu.finish());
+        let timer_cpu = start_stage("inferring-cpu", 50.0)?;
+        let output = (deps.run_inference)(&job.model_id, EP_CPU, &tensor)?;
+        stages.push(timer_cpu());
         output
     };
 
-    deps.sink.on_progress("postprocessing", 80.0)?;
-    state.check_cancel()?;
-    let timer = StageTimer::start("postprocessing");
+    let timer = start_stage("postprocessing", 80.0)?;
     let alpha = {
         let output = output;
         crate::pipeline::postprocess(model, original_size, &output)?
     };
-    stages.push(timer.finish());
+    stages.push(timer());
 
-    deps.sink.on_progress("encoding", 95.0)?;
-    state.check_cancel()?;
-    let timer = StageTimer::start("encoding");
+    let timer = start_stage("encoding", 95.0)?;
     let output_bytes = crate::image_io::encode_png_rgba(&rgb, &alpha)?;
     // Skip write if the user cancelled during encode (or earlier race).
     state.check_cancel()?;
     crate::fs_util::write_atomic(std::path::Path::new(&job.output_path), &output_bytes)
         .map_err(crate::error::output_write_error)?;
-    stages.push(timer.finish());
+    stages.push(timer());
 
     let timings = JobTimings {
         stages,
@@ -230,8 +181,7 @@ fn run_inner(
     };
     // Do not emit done after cancel — finish must not beat cancel for the UI.
     state.check_cancel()?;
-    deps.sink.on_done(&job.output_path, &timings)?;
-    Ok(())
+    deps.sink.on_done(&job.output_path, &timings)
 }
 
 #[cfg(test)]
@@ -239,7 +189,10 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    #[derive(Default)]
     struct Recorder {
+        memo: crate::inference::GpuOomMemo,
+        cancel_at: Option<(&'static str, Arc<ProcessingState>)>,
         progress: Mutex<Vec<(String, f32)>>,
         done: Mutex<Option<String>>,
         timings: Mutex<Option<JobTimings>>,
@@ -248,13 +201,31 @@ mod tests {
     }
 
     impl Recorder {
-        fn new() -> Self {
-            Self {
-                progress: Mutex::new(Vec::new()),
-                done: Mutex::new(None),
-                timings: Mutex::new(None),
-                errors: Mutex::new(Vec::new()),
-                fallbacks: Mutex::new(Vec::new()),
+        fn stages(&self) -> Vec<String> {
+            self.progress
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(s, _)| s.clone())
+                .collect()
+        }
+
+        fn deps<'a>(&'a self, run_inference: &'a RunInferenceFn<'a>) -> JobDeps<'a> {
+            JobDeps {
+                sink: self,
+                execution_provider: &ep_directml,
+                model_is_ready: &ready_true,
+                run_inference,
+                gpu_oom: &self.memo,
+                eps: &AllUsable,
+            }
+        }
+
+        fn maybe_cancel(&self, event: &str) {
+            if let Some((target, state)) = &self.cancel_at {
+                if *target == event {
+                    state.cancel();
+                }
             }
         }
     }
@@ -262,6 +233,7 @@ mod tests {
     impl JobSink for Recorder {
         fn on_progress(&self, stage: &str, pct: f32) -> Result<(), AppError> {
             self.progress.lock().unwrap().push((stage.to_string(), pct));
+            self.maybe_cancel(stage);
             Ok(())
         }
 
@@ -284,24 +256,21 @@ mod tests {
                 from_ep.to_string(),
                 to_ep.to_string(),
             ));
+            self.maybe_cancel("fallback");
             Ok(())
         }
     }
 
-    fn run_inference_with_session(
-        load: &dyn Fn(&crate::models::ModelEntry) -> Result<Vec<u8>, AppError>,
-    ) -> impl Fn(&str, &str, &Array4<f32>) -> Result<ArrayD<f32>, AppError> + '_ {
-        move |model_id, ep, tensor| {
-            // Serialize against inference session-cache tests (global SESSION_CACHE).
-            let _lock = crate::inference::lock_session_cache_for_test();
-            let model = crate::models::find_model(model_id)?;
-            crate::inference::with_session(
-                model_id,
-                ep,
-                || load(model),
-                |session| crate::inference::run(session, tensor),
-            )
-        }
+    fn run_u2netp(model_id: &str, ep: &str, tensor: &Array4<f32>) -> Result<ArrayD<f32>, AppError> {
+        // Serialize against tests sharing the global session cache.
+        let _lock = crate::inference::lock_session_cache_for_test();
+        let model = crate::models::find_model(model_id)?;
+        crate::inference::with_session(
+            model_id,
+            ep,
+            || load_u2netp(model),
+            |session| crate::inference::run(session, tensor),
+        )
     }
 
     fn ready_true(_model: &crate::models::ModelEntry) -> Result<bool, AppError> {
@@ -326,21 +295,16 @@ mod tests {
         state.cancel();
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("out.png");
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
         let job = ProcessingJob {
             id: "job-cancel".into(),
             input_path: dir.path().join("missing.png").to_string_lossy().into(),
             output_path: output.to_string_lossy().into(),
             model_id: "u2netp".into(),
         };
-        let run_inference = run_inference_with_session(&load_u2netp);
         let deps = JobDeps {
-            sink: &recorder,
             execution_provider: &ep_cpu,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
+            ..recorder.deps(&run_u2netp)
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -351,132 +315,35 @@ mod tests {
         assert!(recorder.progress.lock().unwrap().is_empty());
     }
 
-    /// Sink that cancels the shared token on the first progress event (after run has started).
-    struct CancelOnProgress {
-        state: Arc<ProcessingState>,
-        inner: Recorder,
-    }
+    fn assert_cancel_at(stage: &'static str) {
+        let state = ProcessingState::new();
+        let dir = tempfile::tempdir().unwrap();
+        let (job, output) = make_u2netp_job(&dir);
+        let sink = Recorder {
+            cancel_at: Some((stage, state.clone())),
+            ..Recorder::default()
+        };
+        let deps = JobDeps {
+            execution_provider: &ep_cpu,
+            ..sink.deps(&run_u2netp)
+        };
 
-    impl JobSink for CancelOnProgress {
-        fn on_progress(&self, stage: &str, pct: f32) -> Result<(), AppError> {
-            self.inner.on_progress(stage, pct)?;
-            self.state.cancel();
-            Ok(())
-        }
-
-        fn on_done(&self, output_path: &str, timings: &JobTimings) -> Result<(), AppError> {
-            self.inner.on_done(output_path, timings)
-        }
-
-        fn on_error(&self, err: &AppError) {
-            self.inner.on_error(err);
-        }
-
-        fn on_fallback(&self, reason: &str, from_ep: &str, to_ep: &str) -> Result<(), AppError> {
-            self.inner.on_fallback(reason, from_ep, to_ep)
-        }
+        let err = run(&job, &state, &deps).unwrap_err();
+        assert!(matches!(err, AppError::Cancelled));
+        assert_eq!(sink.errors.lock().unwrap().as_slice(), ["cancelled"]);
+        assert!(sink.done.lock().unwrap().is_none());
+        assert_eq!(sink.stages().last().unwrap(), stage);
+        assert!(!output.exists());
     }
 
     #[test]
     fn cancel_between_stages() {
-        let state = ProcessingState::new();
-        let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("in.png");
-        let output = dir.path().join("out.png");
-        let rgb = image::RgbImage::from_pixel(16, 16, image::Rgb([10, 20, 30]));
-        rgb.save(&input).unwrap();
-
-        let sink = CancelOnProgress {
-            state: Arc::clone(&state),
-            inner: Recorder::new(),
-        };
-        let job = ProcessingJob {
-            id: "job-mid-cancel".into(),
-            input_path: input.to_string_lossy().into(),
-            output_path: output.to_string_lossy().into(),
-            model_id: "u2netp".into(),
-        };
-        let run_inference = run_inference_with_session(&load_u2netp);
-        let deps = JobDeps {
-            sink: &sink,
-            execution_provider: &ep_cpu,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
-        };
-
-        let err = run(&job, &state, &deps).unwrap_err();
-        assert!(matches!(err, AppError::Cancelled));
-        assert_eq!(sink.inner.errors.lock().unwrap().as_slice(), ["cancelled"]);
-        assert!(sink.inner.done.lock().unwrap().is_none());
-        // First progress fired; cancel before completing the pipeline.
-        assert!(!sink.inner.progress.lock().unwrap().is_empty());
-        assert!(!output.exists());
-    }
-
-    /// Cancels when the encoding progress event fires — must not write output.
-    struct CancelOnEncoding {
-        state: Arc<ProcessingState>,
-        inner: Recorder,
-    }
-
-    impl JobSink for CancelOnEncoding {
-        fn on_progress(&self, stage: &str, pct: f32) -> Result<(), AppError> {
-            self.inner.on_progress(stage, pct)?;
-            if stage == "encoding" {
-                self.state.cancel();
-            }
-            Ok(())
-        }
-
-        fn on_done(&self, output_path: &str, timings: &JobTimings) -> Result<(), AppError> {
-            self.inner.on_done(output_path, timings)
-        }
-
-        fn on_error(&self, err: &AppError) {
-            self.inner.on_error(err);
-        }
-
-        fn on_fallback(&self, reason: &str, from_ep: &str, to_ep: &str) -> Result<(), AppError> {
-            self.inner.on_fallback(reason, from_ep, to_ep)
-        }
+        assert_cancel_at("decoding");
     }
 
     #[test]
     fn cancel_before_write_skips_output_file() {
-        let state = ProcessingState::new();
-        let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("in.png");
-        let output = dir.path().join("out.png");
-        let rgb = image::RgbImage::from_pixel(16, 16, image::Rgb([10, 20, 30]));
-        rgb.save(&input).unwrap();
-
-        let sink = CancelOnEncoding {
-            state: Arc::clone(&state),
-            inner: Recorder::new(),
-        };
-        let job = ProcessingJob {
-            id: "job-pre-write-cancel".into(),
-            input_path: input.to_string_lossy().into(),
-            output_path: output.to_string_lossy().into(),
-            model_id: "u2netp".into(),
-        };
-        let run_inference = run_inference_with_session(&load_u2netp);
-        let deps = JobDeps {
-            sink: &sink,
-            execution_provider: &ep_cpu,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
-        };
-
-        let err = run(&job, &state, &deps).unwrap_err();
-        assert!(matches!(err, AppError::Cancelled));
-        assert_eq!(sink.inner.errors.lock().unwrap().as_slice(), ["cancelled"]);
-        assert!(sink.inner.done.lock().unwrap().is_none());
-        assert!(!output.exists());
+        assert_cancel_at("encoding");
     }
 
     #[test]
@@ -485,21 +352,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("out.png");
         let missing = dir.path().join("no-such-input.png");
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
         let job = ProcessingJob {
             id: "job-missing".into(),
             input_path: missing.to_string_lossy().into(),
             output_path: output.to_string_lossy().into(),
             model_id: "u2netp".into(),
         };
-        let run_inference = run_inference_with_session(&load_u2netp);
         let deps = JobDeps {
-            sink: &recorder,
             execution_provider: &ep_cpu,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
+            ..recorder.deps(&run_u2netp)
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -523,21 +385,17 @@ mod tests {
     fn model_not_downloaded() {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
         let job = ProcessingJob {
             id: "job-model".into(),
             input_path: dir.path().join("in.png").to_string_lossy().into(),
             output_path: dir.path().join("out.png").to_string_lossy().into(),
             model_id: "isnet-general-use".into(),
         };
-        let run_inference = run_inference_with_session(&load_u2netp);
         let deps = JobDeps {
-            sink: &recorder,
             execution_provider: &ep_cpu,
             model_is_ready: &ready_false,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
+            ..recorder.deps(&run_u2netp)
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -558,38 +416,16 @@ mod tests {
     fn happy_path_u2netp() {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("in.png");
-        let output = dir.path().join("out.png");
-
-        let rgb = image::RgbImage::from_pixel(32, 32, image::Rgb([200, 100, 50]));
-        rgb.save(&input).unwrap();
-
-        let recorder = Recorder::new();
-        let job = ProcessingJob {
-            id: "job-happy".into(),
-            input_path: input.to_string_lossy().into(),
-            output_path: output.to_string_lossy().into(),
-            model_id: "u2netp".into(),
-        };
-        let run_inference = run_inference_with_session(&load_u2netp);
+        let (job, output) = make_u2netp_job(&dir);
+        let recorder = Recorder::default();
         let deps = JobDeps {
-            sink: &recorder,
             execution_provider: &ep_cpu,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
+            ..recorder.deps(&run_u2netp)
         };
 
         run(&job, &state, &deps).expect("happy path should succeed");
 
-        let stages: Vec<String> = recorder
-            .progress
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(s, _)| s.clone())
-            .collect();
+        let stages = recorder.stages();
         assert_eq!(
             stages,
             vec![
@@ -706,14 +542,7 @@ mod tests {
                 *gpu_calls.lock().unwrap() += 1;
                 return Err(gpu_error());
             }
-            let _lock = crate::inference::lock_session_cache_for_test();
-            let model = crate::models::find_model(model_id)?;
-            crate::inference::with_session(
-                model_id,
-                ep,
-                || load_u2netp(model),
-                |session| crate::inference::run(session, tensor),
-            )
+            run_u2netp(model_id, ep, tensor)
         }
     }
 
@@ -722,18 +551,14 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
         let gpu_calls = Mutex::new(0usize);
         let gpu_error = || AppError::EpUnavailable("must not be called".into());
         let run_inference = run_u2netp_on_cpu_only(&gpu_calls, &gpu_error);
         let eps = FakeEps::new(&["directml"]);
         let deps = JobDeps {
-            sink: &recorder,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
             eps: &eps,
+            ..recorder.deps(&run_inference)
         };
 
         run(&job, &state, &deps).expect("job runs on CPU");
@@ -763,19 +588,15 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
         let gpu_calls = Mutex::new(0usize);
         let gpu_error =
             || AppError::EpUnavailable("libcublasLt.so.13: cannot open shared object file".into());
         let run_inference = run_u2netp_on_cpu_only(&gpu_calls, &gpu_error);
         let eps = FakeEps::new(&[]);
         let deps = JobDeps {
-            sink: &recorder,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
             eps: &eps,
+            ..recorder.deps(&run_inference)
         };
 
         run(&job, &state, &deps).expect("first job falls back to CPU");
@@ -815,30 +636,16 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
 
         let run_inference = |model_id: &str, ep: &str, tensor: &Array4<f32>| {
             if ep.eq_ignore_ascii_case("directml") {
                 return Err(crate::error::inference_error("CUDA out of memory"));
             }
-            let _lock = crate::inference::lock_session_cache_for_test();
-            let model = crate::models::find_model(model_id)?;
-            crate::inference::with_session(
-                model_id,
-                ep,
-                || load_u2netp(model),
-                |session| crate::inference::run(session, tensor),
-            )
+            run_u2netp(model_id, ep, tensor)
         };
 
-        let deps = JobDeps {
-            sink: &recorder,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
-        };
+        let deps = recorder.deps(&run_inference);
 
         run(&job, &state, &deps).expect("CPU retry should succeed");
 
@@ -846,13 +653,7 @@ mod tests {
             recorder.fallbacks.lock().unwrap().as_slice(),
             &[("oom".to_string(), "directml".to_string(), "cpu".to_string())]
         );
-        let stages: Vec<String> = recorder
-            .progress
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(s, _)| s.clone())
-            .collect();
+        let stages = recorder.stages();
         assert!(stages.contains(&"inferring-cpu".to_string()));
         let timings = recorder.timings.lock().unwrap().clone().unwrap();
         let timing_stages: Vec<_> = timings.stages.iter().map(|t| t.stage.as_str()).collect();
@@ -867,39 +668,24 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
         let gpu_calls = Mutex::new(0usize);
-        let memo = crate::inference::GpuOomMemo::new();
 
         let run_inference = |model_id: &str, ep: &str, tensor: &Array4<f32>| {
             if ep.eq_ignore_ascii_case("directml") {
                 *gpu_calls.lock().unwrap() += 1;
                 return Err(crate::error::inference_error("CUDA out of memory"));
             }
-            let _lock = crate::inference::lock_session_cache_for_test();
-            let model = crate::models::find_model(model_id)?;
-            crate::inference::with_session(
-                model_id,
-                ep,
-                || load_u2netp(model),
-                |session| crate::inference::run(session, tensor),
-            )
+            run_u2netp(model_id, ep, tensor)
         };
-        let deps = JobDeps {
-            sink: &recorder,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &memo,
-            eps: &AllUsable,
-        };
+        let deps = recorder.deps(&run_inference);
 
         run(&job, &state, &deps).expect("first job falls back to CPU");
         std::fs::remove_file(&output).unwrap();
         run(&job, &state, &deps).expect("second job runs on CPU");
 
         assert_eq!(*gpu_calls.lock().unwrap(), 1, "GPU must not be retried");
-        assert!(memo.contains("u2netp", "DirectML"));
+        assert!(recorder.memo.contains("u2netp", "DirectML"));
         // The user still hears that the job finished on CPU.
         assert_eq!(recorder.fallbacks.lock().unwrap().len(), 2);
         let timings = recorder.timings.lock().unwrap().clone().unwrap();
@@ -914,22 +700,15 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, _output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
-        let memo = crate::inference::GpuOomMemo::new();
+        let recorder = Recorder::default();
+
         let run_inference = |_model_id: &str, _ep: &str, _tensor: &Array4<f32>| {
             Err(crate::error::inference_error("model produced no outputs"))
         };
-        let deps = JobDeps {
-            sink: &recorder,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &memo,
-            eps: &AllUsable,
-        };
+        let deps = recorder.deps(&run_inference);
 
         run(&job, &state, &deps).unwrap_err();
-        assert!(!memo.contains("u2netp", "directml"));
+        assert!(!recorder.memo.contains("u2netp", "directml"));
     }
 
     #[test]
@@ -937,19 +716,15 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
 
         let run_inference = |_model_id: &str, _ep: &str, _tensor: &Array4<f32>| {
             Err(crate::error::inference_error("CUDA out of memory"))
         };
 
         let deps = JobDeps {
-            sink: &recorder,
             execution_provider: &ep_cpu,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
+            ..recorder.deps(&run_inference)
         };
 
         let err = run(&job, &state, &deps).unwrap_err();
@@ -964,7 +739,7 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
         let calls = Mutex::new(0usize);
 
         let run_inference = |_model_id: &str, ep: &str, _tensor: &Array4<f32>| {
@@ -976,14 +751,7 @@ mod tests {
             Err(crate::error::inference_error("cpu retry failed: bad_alloc"))
         };
 
-        let deps = JobDeps {
-            sink: &recorder,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
-        };
+        let deps = recorder.deps(&run_inference);
 
         let err = run(&job, &state, &deps).unwrap_err();
         assert!(
@@ -1008,20 +776,13 @@ mod tests {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let recorder = Recorder::new();
+        let recorder = Recorder::default();
 
         let run_inference = |_model_id: &str, _ep: &str, _tensor: &Array4<f32>| {
             Err(crate::error::inference_error("model produced no outputs"))
         };
 
-        let deps = JobDeps {
-            sink: &recorder,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
-        };
+        let deps = recorder.deps(&run_inference);
 
         let err = run(&job, &state, &deps).unwrap_err();
         assert!(matches!(err, AppError::Inference(_)));
@@ -1030,39 +791,14 @@ mod tests {
         assert!(!output.exists());
     }
 
-    struct CancelBeforeCpuRetry {
-        state: Arc<ProcessingState>,
-        inner: Recorder,
-    }
-
-    impl JobSink for CancelBeforeCpuRetry {
-        fn on_progress(&self, stage: &str, pct: f32) -> Result<(), AppError> {
-            self.inner.on_progress(stage, pct)
-        }
-
-        fn on_done(&self, output_path: &str, timings: &JobTimings) -> Result<(), AppError> {
-            self.inner.on_done(output_path, timings)
-        }
-
-        fn on_error(&self, err: &AppError) {
-            self.inner.on_error(err);
-        }
-
-        fn on_fallback(&self, reason: &str, from_ep: &str, to_ep: &str) -> Result<(), AppError> {
-            self.inner.on_fallback(reason, from_ep, to_ep)?;
-            self.state.cancel();
-            Ok(())
-        }
-    }
-
     #[test]
     fn cancel_before_cpu_retry_after_oom() {
         let state = ProcessingState::new();
         let dir = tempfile::tempdir().unwrap();
         let (job, output) = make_u2netp_job(&dir);
-        let sink = CancelBeforeCpuRetry {
-            state: Arc::clone(&state),
-            inner: Recorder::new(),
+        let sink = Recorder {
+            cancel_at: Some(("fallback", state.clone())),
+            ..Recorder::default()
         };
         let calls = Mutex::new(0usize);
 
@@ -1072,24 +808,10 @@ mod tests {
                 return Err(crate::error::inference_error("CUDA out of memory"));
             }
             // Must not be reached when cancel fires in on_fallback.
-            let _lock = crate::inference::lock_session_cache_for_test();
-            let model = crate::models::find_model(model_id)?;
-            crate::inference::with_session(
-                model_id,
-                ep,
-                || load_u2netp(model),
-                |session| crate::inference::run(session, tensor),
-            )
+            run_u2netp(model_id, ep, tensor)
         };
 
-        let deps = JobDeps {
-            sink: &sink,
-            execution_provider: &ep_directml,
-            model_is_ready: &ready_true,
-            run_inference: &run_inference,
-            gpu_oom: &crate::inference::GpuOomMemo::new(),
-            eps: &AllUsable,
-        };
+        let deps = sink.deps(&run_inference);
 
         let err = run(&job, &state, &deps).unwrap_err();
         assert!(matches!(err, AppError::Cancelled));
@@ -1098,17 +820,10 @@ mod tests {
             1,
             "CPU run_inference must not run after cancel"
         );
-        assert_eq!(sink.inner.errors.lock().unwrap().as_slice(), ["cancelled"]);
-        assert!(sink.inner.done.lock().unwrap().is_none());
+        assert_eq!(sink.errors.lock().unwrap().as_slice(), ["cancelled"]);
+        assert!(sink.done.lock().unwrap().is_none());
         assert!(!output.exists());
-        let stages: Vec<_> = sink
-            .inner
-            .progress
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(s, _)| s.clone())
-            .collect();
+        let stages = sink.stages();
         assert!(
             !stages.iter().any(|s| s == "inferring-cpu"),
             "should not emit inferring-cpu progress after cancel in on_fallback"

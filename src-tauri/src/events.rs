@@ -6,10 +6,10 @@ pub const INFERENCE_ERROR: &str = "inference:error";
 pub const INFERENCE_FALLBACK: &str = "inference:fallback";
 pub const MODEL_DOWNLOAD: &str = "model:download";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InferenceProgressPayload {
-    pub id: String,
-    pub stage: String,
+#[derive(Clone, Serialize)]
+pub struct InferenceProgressPayload<'a> {
+    pub id: &'a str,
+    pub stage: &'a str,
     pub pct: f32,
 }
 
@@ -25,11 +25,11 @@ pub struct JobTimings {
     pub total_seconds: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InferenceDonePayload {
-    pub id: String,
-    pub output_path: String,
-    pub timings: JobTimings,
+#[derive(Clone, Serialize)]
+pub struct InferenceDonePayload<'a> {
+    pub id: &'a str,
+    pub output_path: &'a str,
+    pub timings: &'a JobTimings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,27 +38,27 @@ pub struct RuntimeInfo {
     pub ort_version: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InferenceErrorPayload {
-    pub id: String,
+#[derive(Clone, Serialize)]
+pub struct InferenceErrorPayload<'a> {
+    pub id: &'a str,
     /// Stable catalog code (see `error::code`).
-    pub code: String,
+    pub code: &'a str,
     /// Technical detail for diagnostics / unmapped FE fallback.
-    pub message: String,
+    pub message: &'a str,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InferenceFallbackPayload {
-    pub id: String,
-    pub reason: String,
-    pub from_ep: String,
-    pub to_ep: String,
+#[derive(Clone, Serialize)]
+pub struct InferenceFallbackPayload<'a> {
+    pub id: &'a str,
+    pub reason: &'a str,
+    pub from_ep: &'a str,
+    pub to_ep: &'a str,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ModelDownloadPayload {
-    pub model_id: String,
+#[derive(Clone, Serialize)]
+pub struct ModelDownloadPayload<'a> {
+    pub model_id: &'a str,
     pub pct: f32,
     /// `"download"` while streaming bytes; `"verify"` while hashing.
-    pub stage: String,
+    pub stage: &'a str,
 }

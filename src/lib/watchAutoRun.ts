@@ -5,7 +5,7 @@
  * - paused: user cancelled a run — enqueue only until Process again
  *
  * Lives in its own module so queueRunner can arm/pause without importing
- * folderWatch (which would cycle through queue/queueRunner).
+ * queue (which imports queueRunner).
  */
 export type AutoRunGate = "idle" | "armed" | "paused";
 
@@ -27,9 +27,4 @@ export function disarmWatchAutoRun(): void {
 
 export function getWatchAutoRunGate(): AutoRunGate {
   return autoRunGate;
-}
-
-/** Test-only: reset between suites. */
-export function resetWatchAutoRunForTests(): void {
-  autoRunGate = "idle";
 }

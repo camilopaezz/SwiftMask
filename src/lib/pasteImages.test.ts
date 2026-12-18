@@ -2,13 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { imageStore } from "../stores/imageStore";
 import { queueStore } from "../stores/queueStore";
 import { uiStore } from "../stores/uiStore";
-import { resetProcessGateForTests } from "./currentImage";
-import {
-  type PasteDeps,
-  pasteImages,
-  resetPasteInFlightForTests,
-} from "./pasteImages";
-import { resetQueueRunnerForTests } from "./queueRunner";
+import { makeItem } from "../test/fixtures";
+import { type PasteDeps, pasteImages } from "./pasteImages";
+import { forceQueueIdle } from "./queueRunner";
 
 describe("pasteImages", () => {
   const settings = { mode: "u2netp", outputDir: null as string | null };
@@ -16,10 +12,8 @@ describe("pasteImages", () => {
   let deps: PasteDeps;
 
   beforeEach(() => {
-    resetProcessGateForTests();
-    resetQueueRunnerForTests();
-    resetPasteInFlightForTests();
-    imageStore.setState({ current: null });
+    forceQueueIdle();
+    imageStore.setState(imageStore.getInitialState());
     queueStore.getState().clearAll();
     uiStore.getState().dismissNotice();
     result = {
@@ -53,16 +47,11 @@ describe("pasteImages", () => {
   it("appends pasted pixels to an active queue and retains its fallback dir", async () => {
     queueStore.getState().activateWithItems(
       [
-        {
+        makeItem({
           id: "queued",
           inputPath: "/tmp/queued.png",
           outputPath: "/tmp/queued-nobg-u2netp.png",
-          status: "pending",
-          progress: 0,
-          stage: null,
-          error: null,
-          jobId: null,
-        },
+        }),
       ],
       { kind: "drop" },
     );

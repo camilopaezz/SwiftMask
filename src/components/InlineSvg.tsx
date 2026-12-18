@@ -17,25 +17,6 @@ type InlineSvgLabeled = InlineSvgBase & {
 
 export type InlineSvgProps = InlineSvgDecorative | InlineSvgLabeled;
 
-export function InlineSvg(props: InlineSvgProps) {
-  const { svg, className } = props;
-
-  if (props.role === "img") {
-    return (
-      <div
-        className={className}
-        role="img"
-        aria-label={props["aria-label"]}
-        dangerouslySetInnerHTML={{ __html: svg }}
-      />
-    );
-  }
-
-  return (
-    <div
-      className={className}
-      aria-hidden
-      dangerouslySetInnerHTML={{ __html: svg }}
-    />
-  );
+export function InlineSvg({ svg, ...attributes }: InlineSvgProps) {
+  return <div {...attributes} dangerouslySetInnerHTML={{ __html: svg }} />;
 }

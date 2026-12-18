@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { isUiLocked } from "../lib/busy";
+import { useUiLocked } from "../lib/busy";
 import { formatError } from "../lib/errorCopy";
 import {
   isModelReady,
@@ -10,7 +10,7 @@ import {
 import { isNonCommercialModel } from "../lib/ncLicense";
 import { usePresentValue } from "../lib/useAnimatedPresence";
 import { useModelDownload } from "../lib/useModelDownload";
-import { useSettingsStore } from "../stores/settingsStore";
+import { settingsStore, useSettingsStore } from "../stores/settingsStore";
 import { Collapse } from "./Collapse";
 import { DownloadModal } from "./DownloadModal";
 import { NcLicenseModal } from "./NcLicenseModal";
@@ -26,35 +26,26 @@ const MODE_SEG_LABEL: Partial<Record<ModelMode, string>> = {
 export function ModeSelector() {
   const { t } = useTranslation();
   const mode = useSettingsStore((state) => state.mode);
-  const setMode = useSettingsStore((state) => state.setMode);
   // Catalog is loaded once in App bootstrap and refreshed after download/cancel.
   const models = useSettingsStore((state) => state.models);
   const download = useModelDownload();
-  const modeLocked = isUiLocked();
+  const modeLocked = useUiLocked();
+  const disabled = modeLocked || Boolean(download.downloading);
 
   // Turbo stays in the backend registry for EP benchmark only.
   const visibleModels = models.filter(isUserFacingModel);
-  const selected =
-    visibleModels.find((m) => m.id === mode) ?? visibleModels[0] ?? null;
-  const selectedReady = selected ? isModelReady(selected) : false;
-  const selectedLicense = selected
-    ? isNonCommercialModel(selected)
-      ? { text: t("modeSelector.nonCommercial"), nc: true }
-      : { text: t("modeSelector.commercialOk"), nc: false }
-    : null;
-
   const activeIndex = visibleModels.findIndex((m) => m.id === mode);
-  const downloadErrorLive = Boolean(
-    download.downloadError && !download.downloading,
-  );
-  const downloadError = usePresentValue(
-    downloadErrorLive && download.downloadError,
-  );
+  const selected = visibleModels[Math.max(0, activeIndex)];
+  const nonCommercial = selected && isNonCommercialModel(selected);
+  const downloadErrorLive = !download.downloading && download.downloadError;
+  const downloadError = usePresentValue(downloadErrorLive);
+  const error = downloadError.value;
+  const copy = error && formatError(error.code, error.message);
 
   const handleSelect = (model: ModelMeta) => {
-    if (download.isBusy || modeLocked) return;
+    if (disabled) return;
     if (isModelReady(model)) {
-      setMode(model.id as ModelMode);
+      settingsStore.setState({ mode: model.id });
       return;
     }
     download.startDownload(model);
@@ -82,7 +73,7 @@ export function ModeSelector() {
         {visibleModels.map((model) => {
           const active = mode === model.id;
           const available = isModelReady(model);
-          const short = MODE_SEG_LABEL[model.id as ModelMode] ?? model.name;
+          const short = MODE_SEG_LABEL[model.id] ?? model.name;
           return (
             <label
               key={model.id}
@@ -103,7 +94,7 @@ export function ModeSelector() {
                 name="mode"
                 value={model.id}
                 checked={active}
-                disabled={modeLocked || download.isBusy}
+                disabled={disabled}
                 aria-label={
                   available
                     ? model.name
@@ -132,20 +123,20 @@ export function ModeSelector() {
             <div className="mode-detail-row">
               <span>{t("modeSelector.license")}</span>
               <span
-                className={
-                  selectedLicense?.nc
-                    ? "mode-detail-license is-nc"
-                    : "mode-detail-license"
-                }
+                className={`mode-detail-license${nonCommercial ? " is-nc" : ""}`}
               >
-                {selectedLicense?.text}
+                {t(
+                  nonCommercial
+                    ? "modeSelector.nonCommercial"
+                    : "modeSelector.commercialOk",
+                )}
               </span>
             </div>
-            {!selectedReady && (
+            {!isModelReady(selected) && (
               <button
                 type="button"
                 className="mode-detail-download"
-                disabled={download.isBusy || modeLocked}
+                disabled={disabled}
                 onClick={() => download.startDownload(selected)}
               >
                 {t("modeSelector.download")}
@@ -163,39 +154,32 @@ export function ModeSelector() {
         />
       )}
 
-      {download.downloadPresence.rendered && download.displayModel && (
-        <DownloadModal
-          open={download.downloadPresence.open}
-          modelName={download.displayModel.name}
-          progress={download.downloadProgress}
-          stage={download.downloadStage}
-          cancelling={download.cancelling}
-          onCancel={download.handleCancel}
-        />
-      )}
+      {download.downloadPresence.rendered &&
+        download.downloadPresence.value && (
+          <DownloadModal
+            open={download.downloadPresence.open}
+            modelName={download.downloadPresence.value.name}
+            progress={download.downloadProgress}
+            stage={download.downloadStage}
+            cancelling={download.cancelling}
+            onCancel={download.handleCancel}
+          />
+        )}
 
-      {downloadError.rendered && downloadError.value && (
+      {downloadError.rendered && error && copy && (
         <Collapse open={downloadError.open} hidden={!downloadErrorLive}>
           <div
             className="mode-download-error"
             role={downloadErrorLive ? "alert" : undefined}
             data-testid={downloadErrorLive ? "download-error" : undefined}
           >
-            {(() => {
-              const err = downloadError.value;
-              const copy = formatError(err.code, err.message);
-              return (
-                <>
-                  <div className="mode-download-error-title">
-                    {copy.title}
-                    {err.model.name ? ` — ${err.model.name}` : ""}
-                  </div>
-                  {copy.body ? (
-                    <div className="mode-download-error-body">{copy.body}</div>
-                  ) : null}
-                </>
-              );
-            })()}
+            <div className="mode-download-error-title">
+              {copy.title}
+              {error.model.name ? ` — ${error.model.name}` : ""}
+            </div>
+            {copy.body && (
+              <div className="mode-download-error-body">{copy.body}</div>
+            )}
             <div className="mode-download-error-actions">
               <button
                 type="button"

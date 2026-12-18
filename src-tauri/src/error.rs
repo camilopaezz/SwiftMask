@@ -76,9 +76,7 @@ pub enum AppError {
 /// Technical detail for the wire `message` field (no variant prefix).
 pub fn error_message(err: &AppError) -> String {
     match err {
-        AppError::Cancelled => "cancelled".into(),
-        AppError::Busy => "already processing".into(),
-        AppError::DownloadBusy => "download already in progress".into(),
+        AppError::Cancelled | AppError::Busy | AppError::DownloadBusy => err.to_string(),
         AppError::Io(e) => e.to_string(),
         AppError::Serde(e) => e.to_string(),
         AppError::Network(s)
@@ -199,14 +197,8 @@ pub fn error_code(err: &AppError) -> &'static str {
         AppError::Config(_) => code::CONFIG,
         AppError::Dialog(_) => code::DIALOG,
         AppError::Inference(_) | AppError::Pipeline(_) => code::INFERENCE_FAILED,
-        AppError::Model(_) | AppError::Serde(_) => code::UNKNOWN,
-        AppError::Io(e) => {
-            if is_storage_full(e) {
-                code::DISK_FULL
-            } else {
-                code::UNKNOWN
-            }
-        }
+        AppError::Io(e) if is_storage_full(e) => code::DISK_FULL,
+        AppError::Model(_) | AppError::Serde(_) | AppError::Io(_) => code::UNKNOWN,
     }
 }
 

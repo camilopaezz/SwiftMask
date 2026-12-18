@@ -1,10 +1,8 @@
 /** Prefer Windows separators when either path looks Windows-like. */
 function pathSeparator(...paths: (string | null | undefined)[]): string {
-  for (const p of paths) {
-    if (!p) continue;
-    if (p.includes("\\") || /^[A-Za-z]:/.test(p)) return "\\";
-  }
-  return "/";
+  return paths.some((p) => p && (p.includes("\\") || /^[A-Za-z]:/.test(p)))
+    ? "\\"
+    : "/";
 }
 
 /**
@@ -12,37 +10,44 @@ function pathSeparator(...paths: (string | null | undefined)[]): string {
  * Linux paths stay case-sensitive; Windows-like paths are lowercased.
  */
 export function normalizePathKey(path: string): string {
-  const windowsLike = path.includes("\\") || /^[A-Za-z]:/.test(path);
-  let p = path.replace(/\\/g, "/");
-  if (p.length > 1) {
-    p = p.replace(/\/+$/, "");
-  }
-  if (windowsLike) {
-    p = p.toLowerCase();
-  }
-  return p;
+  const normalized = path.replace(/\\/g, "/");
+  const key =
+    normalized.length > 1 ? normalized.replace(/\/+$/, "") : normalized;
+  return pathSeparator(path) === "\\" ? key.toLowerCase() : key;
+}
+
+function lastSeparator(path: string) {
+  return Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
 }
 
 function parentDir(path: string): string {
-  const lastSep = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const lastSep = lastSeparator(path);
   if (lastSep < 0) return ".";
   if (lastSep === 0) return path.slice(0, 1);
   return path.slice(0, lastSep);
 }
 
 export function baseName(path: string): string {
-  const lastSep = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return lastSep >= 0 ? path.slice(lastSep + 1) : path;
+  return path.slice(lastSeparator(path) + 1);
 }
 
-/** Resolve an item's output folder across settings, clipboard, and folder queues. */
-export function resolveOutputDir(
-  configuredDir: string | null,
-  clipboardDefaultDir?: string | null,
-  folderQueueDir?: string | null,
-): string | null {
-  if (clipboardDefaultDir) return configuredDir ?? clipboardDefaultDir;
-  return folderQueueDir ?? configuredDir;
+export type ProcessSettings = { mode: string; outputDir: string | null };
+
+export function imageOutput(
+  {
+    inputPath,
+    defaultOutputDir,
+  }: { inputPath: string; defaultOutputDir?: string | null },
+  { outputDir: configured, mode }: ProcessSettings,
+  folderDir?: string | null,
+) {
+  const outputDir = defaultOutputDir
+    ? (configured ?? defaultOutputDir)
+    : (folderDir ?? configured);
+  return {
+    outputDir,
+    outputPath: deriveOutputPath(inputPath, outputDir, mode),
+  };
 }
 
 /** Sibling `{folderName}-nobg` next to the opened folder. */
@@ -59,12 +64,8 @@ export function deriveOutputPath(
   outputDir: string | null,
   modelId: string,
 ): string {
-  const lastSep = Math.max(
-    inputPath.lastIndexOf("/"),
-    inputPath.lastIndexOf("\\"),
-  );
-  const dir = outputDir ?? (lastSep >= 0 ? inputPath.slice(0, lastSep) : ".");
-  const file = lastSep >= 0 ? inputPath.slice(lastSep + 1) : inputPath;
+  const dir = outputDir ?? parentDir(inputPath);
+  const file = baseName(inputPath);
   const dot = file.lastIndexOf(".");
   const stem = dot >= 0 ? file.slice(0, dot) : file;
   const sep = pathSeparator(inputPath, outputDir);

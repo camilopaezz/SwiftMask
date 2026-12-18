@@ -50,20 +50,25 @@ describe("sanitizeTechnicalMessage", () => {
 
 describe("formatFallbackNotice", () => {
   it("mentions CPU finish and Settings EP", () => {
-    const copy = formatFallbackNotice("directml", "cpu");
+    const copy = formatFallbackNotice({ from_ep: "directml", to_ep: "cpu" });
     expect(copy.title).toMatch(/CPU/i);
     expect(copy.body).toMatch(/Settings/i);
     expect(copy.body).toMatch(/DirectML/i);
   });
 
   it("explains out-of-memory fallbacks", () => {
-    expect(formatFallbackNotice("cuda", "cpu", "oom").body).toMatch(
-      /out of memory/i,
-    );
+    expect(
+      formatFallbackNotice({ from_ep: "cuda", to_ep: "cpu", reason: "oom" })
+        .body,
+    ).toMatch(/out of memory/i);
   });
 
   it("says the GPU provider isn't working when it is unavailable", () => {
-    const copy = formatFallbackNotice("cuda", "cpu", "unavailable");
+    const copy = formatFallbackNotice({
+      from_ep: "cuda",
+      to_ep: "cpu",
+      reason: "unavailable",
+    });
     expect(copy.title).toMatch(/CPU/i);
     expect(copy.body).toMatch(/CUDA isn't working/);
     expect(copy.body).not.toMatch(/out of memory/i);

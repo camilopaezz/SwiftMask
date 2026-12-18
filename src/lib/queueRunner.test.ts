@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { queueStore } from "../stores/queueStore";
+import { type QueueItem, queueStore } from "../stores/queueStore";
 import { settingsStore } from "../stores/settingsStore";
 import { uiStore } from "../stores/uiStore";
-import { MODEL_REGISTRY, PREFERRED_DEFAULT_MODE } from "./models";
+import { deferred, makeItem, seedProcessableSettings } from "../test/fixtures";
+import { PREFERRED_DEFAULT_MODE } from "./models";
 import { enqueueClipboardImages } from "./queue";
+import type { InferenceHandlers } from "./tauri";
 
 vi.mock("./desktopNotify", () => ({
   maybeDesktopNotifyQueueFinished: vi.fn().mockResolvedValue(undefined),
@@ -11,9 +13,9 @@ vi.mock("./desktopNotify", () => ({
 
 import { maybeDesktopNotifyQueueFinished } from "./desktopNotify";
 import {
+  forceQueueIdle,
   isQueueRunActive,
   type QueueRunnerDeps,
-  resetQueueRunnerForTests,
   startQueueProcess,
 } from "./queueRunner";
 
@@ -21,29 +23,36 @@ const desktopNotifyMock = vi.mocked(maybeDesktopNotifyQueueFinished);
 
 function seedPending(paths: string[]) {
   queueStore.getState().activateWithItems(
-    paths.map((inputPath) => ({
-      id: crypto.randomUUID(),
-      inputPath,
-      outputPath: `${inputPath}-out.png`,
-      status: "pending" as const,
-      progress: 0,
-      stage: null,
-      error: null,
-      jobId: null,
-    })),
+    paths.map((inputPath) =>
+      makeItem({
+        id: crypto.randomUUID(),
+        inputPath,
+        outputPath: `${inputPath}-out.png`,
+      }),
+    ),
     { kind: "drop" },
   );
 }
 
-/** Strict Process gate reads settingsStore — seed a ready user-facing mode. */
-function seedProcessableSettings() {
-  settingsStore.setState({
-    mode: PREFERRED_DEFAULT_MODE,
-    models: MODEL_REGISTRY.map((m) => ({
-      ...m,
-      downloaded: m.bundled || m.id === PREFERRED_DEFAULT_MODE,
-    })),
+function seedFolder(path: string, items: QueueItem[], watch = false) {
+  queueStore.getState().activateWithItems(items, {
+    kind: "folder",
+    path,
+    outputDir: `${path}-nobg`,
+    watch,
   });
+}
+
+function seedPhoto(status: "done" | "pending") {
+  seedFolder("/photos", [
+    makeItem({
+      id: "folder-image",
+      inputPath: "/photos/original.jpg",
+      outputPath: "/photos-nobg/original.png",
+      status,
+      progress: status === "done" ? 100 : 0,
+    }),
+  ]);
 }
 
 const noopListen = async () => () => {};
@@ -56,21 +65,37 @@ function baseDeps(overrides: Partial<QueueRunnerDeps> = {}): QueueRunnerDeps {
     cancelInference: async () => {},
     getSettings: () => ({ mode: PREFERRED_DEFAULT_MODE, outputDir: null }),
     ensureDir: async () => {},
-    listenProgress: noopListen,
-    listenDone: noopListen,
-    listenError: noopListen,
-    listenFallback: noopListen,
+    listen: noopListen,
     ...overrides,
   };
 }
 
+async function runWithEvents(
+  emit: (events: InferenceHandlers, id: string) => void,
+) {
+  let events!: InferenceHandlers;
+  const stop = vi.fn();
+  const listen = vi.fn(async (handlers: InferenceHandlers) => {
+    events = handlers;
+    return stop;
+  });
+  await startQueueProcess(
+    baseDeps({
+      listen,
+      removeBackground: async ({ id }) => emit(events, id),
+    }),
+  );
+  expect(listen).toHaveBeenCalledOnce();
+  expect(stop).toHaveBeenCalledOnce();
+}
+
 describe("startQueueProcess", () => {
   beforeEach(() => {
-    resetQueueRunnerForTests();
+    forceQueueIdle();
     queueStore.getState().clearAll();
     uiStore.getState().dismissNotice();
     seedProcessableSettings();
-    settingsStore.getState().setLastJobTimings(null);
+
     desktopNotifyMock.mockClear();
   });
 
@@ -102,17 +127,12 @@ describe("startQueueProcess", () => {
   it("uses clipboard fallback output dir for queue items and ensures it", async () => {
     queueStore.getState().activateWithItems(
       [
-        {
+        makeItem({
           id: "clipboard",
           inputPath: "/tmp/pasted.png",
           outputPath: "/tmp/pasted-nobg.png",
-          status: "pending",
-          progress: 0,
-          stage: null,
-          error: null,
-          jobId: null,
           defaultOutputDir: "/Pictures/SwiftMask",
-        },
+        }),
       ],
       { kind: "drop" },
     );
@@ -135,26 +155,7 @@ describe("startQueueProcess", () => {
   });
 
   it("routes pixels appended to a running folder queue to Pictures", async () => {
-    queueStore.getState().activateWithItems(
-      [
-        {
-          id: "folder-image",
-          inputPath: "/photos/original.jpg",
-          outputPath: "/photos-nobg/original.png",
-          status: "pending",
-          progress: 0,
-          stage: null,
-          error: null,
-          jobId: null,
-        },
-      ],
-      {
-        kind: "folder",
-        path: "/photos",
-        outputDir: "/photos-nobg",
-        watch: false,
-      },
-    );
+    seedPhoto("pending");
     const ensured: string[] = [];
     const outputs: string[] = [];
     await startQueueProcess(
@@ -183,26 +184,7 @@ describe("startQueueProcess", () => {
   });
 
   it("uses configured output for pixels inside a folder queue", async () => {
-    queueStore.getState().activateWithItems(
-      [
-        {
-          id: "folder-image",
-          inputPath: "/photos/original.jpg",
-          outputPath: "/photos-nobg/original.png",
-          status: "done",
-          progress: 100,
-          stage: null,
-          error: null,
-          jobId: null,
-        },
-      ],
-      {
-        kind: "folder",
-        path: "/photos",
-        outputDir: "/photos-nobg",
-        watch: false,
-      },
-    );
+    seedPhoto("done");
     enqueueClipboardImages(
       ["/cache/pasted-image.png"],
       { mode: PREFERRED_DEFAULT_MODE, outputDir: "/exports" },
@@ -231,30 +213,35 @@ describe("startQueueProcess", () => {
       stages: [{ stage: "inferring", seconds: 0.4 }],
       total_seconds: 0.5,
     };
-    let emitDone:
-      | ((payload: {
-          id: string;
-          output_path: string;
-          timings: typeof timings;
-        }) => void)
-      | undefined;
-    const timed = baseDeps({
-      listenDone: async (handler) => {
-        emitDone = handler;
-        return () => {
-          emitDone = undefined;
-        };
-      },
-      removeBackground: async (job) => {
-        emitDone?.({
-          id: job.id,
-          output_path: job.outputPath,
-          timings,
-        });
-      },
-    });
-    await startQueueProcess(timed);
+    await runWithEvents(({ done }, id) =>
+      done({ id, output_path: "/actual.png", timings }),
+    );
+    expect(queueStore.getState().items[0].outputPath).toBe("/actual.png");
     expect(settingsStore.getState().lastJobTimings).toEqual(timings);
+  });
+
+  it("subscribes once per batch and ignores delayed events from earlier jobs", async () => {
+    seedPending(["/tmp/first.png", "/tmp/second.png"]);
+    let first: string | undefined;
+    await runWithEvents(({ error }, id) => {
+      if (!first) first = id;
+      else error({ id: first, code: "unknown", message: "late error" });
+    });
+    expect(queueStore.getState().items.map((item) => item.status)).toEqual([
+      "done",
+      "done",
+    ]);
+  });
+
+  it("handles errors delivered just after the command returns", async () => {
+    seedPending(["/tmp/a.png"]);
+    await runWithEvents(({ error }, id) => {
+      setTimeout(
+        () => error({ id, code: "output_failed", message: "write failed" }),
+        0,
+      );
+    });
+    expect(queueStore.getState().items[0].status).toBe("failed");
   });
 
   it("continues after a failure", async () => {
@@ -311,10 +298,8 @@ describe("startQueueProcess", () => {
 
   it("returns busy while start latch held during slow overwrite dialog", async () => {
     seedPending(["/tmp/a.png"]);
-    let release!: (v: "overwrite_all") => void;
-    const choosePromise = new Promise<"overwrite_all">((resolve) => {
-      release = resolve;
-    });
+    const { promise: choosePromise, resolve: release } =
+      deferred<"overwrite_all">();
     const deps = baseDeps({
       exists: async () => true,
       chooseOverwrite: async () => choosePromise,
@@ -333,71 +318,80 @@ describe("startQueueProcess", () => {
     expect(queueStore.getState().running).toBe(false);
   });
 
+  it("releases the queue when rechecking skipped files fails", async () => {
+    seedPending(["/tmp/a.png"]);
+    const exists = vi
+      .fn()
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new Error("stat failed"));
+    await expect(
+      startQueueProcess(
+        baseDeps({ exists, chooseOverwrite: async () => "skip_existing" }),
+      ),
+    ).rejects.toThrow("stat failed");
+    expect(isQueueRunActive()).toBe(false);
+    expect(await startQueueProcess(baseDeps())).toBe("started");
+  });
+
+  it("an old overwrite prompt cannot release a newer run", async () => {
+    seedPending(["/tmp/a.png"]);
+    const { promise: hold, resolve: release } = deferred();
+    const old = startQueueProcess(
+      baseDeps({
+        exists: async () => true,
+        chooseOverwrite: async () => {
+          await hold;
+          return "overwrite_all";
+        },
+      }),
+    );
+    forceQueueIdle();
+    const next = startQueueProcess(
+      baseDeps({ removeBackground: async () => hold }),
+    );
+    release();
+    expect(await old).toBe("cancelled");
+    expect(isQueueRunActive()).toBe(true);
+    expect(await next).toBe("started");
+    expect(queueStore.getState().items[0].status).toBe("done");
+  });
+
   it("creates folder output dir when process starts, not earlier", async () => {
-    queueStore.getState().activateWithItems(
+    seedFolder(
+      "/folder",
       [
-        {
+        makeItem({
           id: "a",
           inputPath: "/folder/a.png",
           outputPath: "/folder-nobg/a-out.png",
-          status: "pending",
-          progress: 0,
-          stage: null,
-          error: null,
-          jobId: null,
-        },
+        }),
       ],
-      {
-        kind: "folder",
-        path: "/folder",
-        outputDir: "/folder-nobg",
-        watch: false,
-      },
+      false,
     );
 
     const ensureDir = vi.fn().mockResolvedValue(undefined);
-    await startQueueProcess(
-      baseDeps({
-        ensureDir,
-        removeBackground: async () => {},
-      }),
-    );
-
+    await startQueueProcess(baseDeps({ ensureDir }));
     expect(ensureDir).toHaveBeenCalledTimes(1);
     expect(ensureDir).toHaveBeenCalledWith("/folder-nobg");
   });
 
   it("watch-only scope processes only fromWatch pending items", async () => {
-    queueStore.getState().activateWithItems(
+    seedFolder(
+      "/folder",
       [
-        {
+        makeItem({
           id: "seed",
           inputPath: "/folder/existing.png",
           outputPath: "/folder-nobg/existing-out.png",
-          status: "pending",
-          progress: 0,
-          stage: null,
-          error: null,
-          jobId: null,
-        },
-        {
+        }),
+        makeItem({
           id: "watch",
           inputPath: "/folder/new.png",
           outputPath: "/folder-nobg/new-out.png",
-          status: "pending",
-          progress: 0,
-          stage: null,
-          error: null,
-          jobId: null,
           fromWatch: true,
-        },
+        }),
       ],
-      {
-        kind: "folder",
-        path: "/folder",
-        outputDir: "/folder-nobg",
-        watch: true,
-      },
+      true,
     );
 
     const processed: string[] = [];
@@ -438,39 +432,12 @@ describe("startQueueProcess", () => {
 
   it("GPU fallback soft-notices mid-run and finish prefers fallback copy", async () => {
     seedPending(["/tmp/a.png"]);
-    let jobId: string | null = null;
-    let fallbackHandler:
-      | ((payload: {
-          id: string;
-          reason: string;
-          from_ep: string;
-          to_ep: string;
-        }) => void)
-      | null = null;
-
-    const deps = baseDeps({
-      removeBackground: async (job) => {
-        jobId = job.id;
-        fallbackHandler?.({
-          id: job.id,
-          reason: "oom",
-          from_ep: "cuda",
-          to_ep: "cpu",
-        });
-        // Soft mid-run notice only — no OS toast yet.
-        expect(uiStore.getState().notice?.code).toBe("inference_fallback");
-        expect(desktopNotifyMock).not.toHaveBeenCalled();
-      },
-      listenFallback: async (handler) => {
-        fallbackHandler = handler;
-        return () => {
-          fallbackHandler = null;
-        };
-      },
+    await runWithEvents(({ fallback }, id) => {
+      expect(id).toBeTruthy();
+      fallback({ id, reason: "oom", from_ep: "cuda", to_ep: "cpu" });
+      expect(uiStore.getState().notice?.code).toBe("inference_fallback");
+      expect(desktopNotifyMock).not.toHaveBeenCalled();
     });
-
-    await startQueueProcess(deps);
-    expect(jobId).toBeTruthy();
     const notice = uiStore.getState().notice;
     expect(notice?.title).toMatch(/CPU/i);
     expect(notice?.body).toMatch(/1 succeeded, 0 failed/);

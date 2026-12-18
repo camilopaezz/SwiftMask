@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import i18n from "../i18n";
-import { useMemStorage } from "../test/memStorage";
 import { licenseUrlFor } from "./licenseUrls";
 import type { ModelMeta } from "./models";
 import { MODEL_REGISTRY } from "./models.generated";
@@ -33,7 +32,7 @@ describe("isNonCommercialModel", () => {
 });
 
 describe("NC license acknowledgment", () => {
-  useMemStorage();
+  beforeEach(() => localStorage.removeItem(NC_LICENSE_ACK_KEY));
 
   it("starts unacknowledged", () => {
     expect(hasNcLicenseAck()).toBe(false);
@@ -48,7 +47,7 @@ describe("NC license acknowledgment", () => {
 });
 
 describe("needsNcLicenseAck", () => {
-  useMemStorage();
+  beforeEach(() => localStorage.removeItem(NC_LICENSE_ACK_KEY));
 
   it("requires acknowledgment on first NC download only", () => {
     expect(needsNcLicenseAck(meta("rmbg-1.4"))).toBe(true);

@@ -55,34 +55,11 @@ export function resolveMode(
   models: readonly ModelMeta[],
   preferred: ModelMode = PREFERRED_DEFAULT_MODE,
 ): ModelMode {
-  const currentMeta = models.find((m) => m.id === current);
-  if (
-    currentMeta &&
-    isUserFacingModel(currentMeta) &&
-    isModelReady(currentMeta)
-  ) {
-    return current;
-  }
-
-  const preferredMeta = models.find((m) => m.id === preferred);
-  if (
-    preferredMeta &&
-    isUserFacingModel(preferredMeta) &&
-    isModelReady(preferredMeta)
-  ) {
-    return preferred;
-  }
-
-  const firstReady = models.find(
-    (m) => isUserFacingModel(m) && isModelReady(m),
-  );
-  if (firstReady) {
-    return firstReady.id as ModelMode;
-  }
-
-  // Nothing ready: stick to a user-facing download target (not Turbo).
-  if (currentMeta && isUserFacingModel(currentMeta)) {
-    return current;
-  }
-  return preferred;
+  if (isProcessableMode(current, models)) return current;
+  if (isProcessableMode(preferred, models)) return preferred;
+  const ready = models.find((m) => isUserFacingModel(m) && isModelReady(m));
+  if (ready) return ready.id;
+  return models.some((m) => m.id === current && isUserFacingModel(m))
+    ? current
+    : preferred;
 }

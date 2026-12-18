@@ -1,21 +1,17 @@
-export type Theme = "system" | "light" | "dark";
+export const THEME_OPTIONS = [
+  { value: "system", labelKey: "settings.themeSystem" },
+  { value: "light", labelKey: "settings.themeLight" },
+  { value: "dark", labelKey: "settings.themeDark" },
+] as const;
 
+export type Theme = (typeof THEME_OPTIONS)[number]["value"];
 export const THEME_STORAGE_KEY = "swiftmask:theme";
-
-const VALID_THEMES: readonly Theme[] = ["system", "light", "dark"];
-
-export function isTheme(value: unknown): value is Theme {
-  return (
-    typeof value === "string" &&
-    (VALID_THEMES as readonly string[]).includes(value)
-  );
-}
 
 /** Read the persisted override from localStorage; `null` if unset/invalid. */
 export function readStoredTheme(): Theme | null {
   try {
     const raw = localStorage.getItem(THEME_STORAGE_KEY);
-    if (isTheme(raw)) return raw;
+    return THEME_OPTIONS.find(({ value }) => value === raw)?.value ?? null;
   } catch {
     // localStorage may be unavailable (private mode / SSR guard); ignore.
   }

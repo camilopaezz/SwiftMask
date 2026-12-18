@@ -1,47 +1,31 @@
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isUiLocked } from "../lib/busy";
 import {
   cancelProcess,
   isCancelPending,
   isProcessBusy,
-  prodCancelDeps,
-  prodStartProcessDeps,
   startProcess,
 } from "../lib/currentImage";
-import { formatError, formatRevealFailedNotice } from "../lib/errorCopy";
+import { formatError } from "../lib/errorCopy";
 import { isProcessableMode } from "../lib/models";
 import { cancelQueueProcess, startQueueProcess } from "../lib/queueRunner";
-import { showAppErrorNotice } from "../lib/showAppErrorNotice";
+import { revealPath } from "../lib/revealPath";
 import { usePresentValue } from "../lib/useAnimatedPresence";
-import { type ImageItem, useImageStore } from "../stores/imageStore";
-import { fileNameFromPath, useQueueStore } from "../stores/queueStore";
+import { useImageStore } from "../stores/imageStore";
+import {
+  fileNameFromPath,
+  summarizeQueue,
+  useQueueStore,
+} from "../stores/queueStore";
 import { useSettingsStore } from "../stores/settingsStore";
 import { useUiStore } from "../stores/uiStore";
 import { Collapse } from "./Collapse";
 import { ProgressBar, stageLabel } from "./ProgressBar";
 
-function statusLabel(item: ImageItem, t: (key: string) => string): string {
-  switch (item.status) {
-    case "ready":
-      return t("status.ready");
-    case "processing":
-      return stageLabel(item.stage, t);
-    case "done":
-      return t("status.done");
-    case "error":
-      return t("status.error");
-    case "cancelled":
-      return t("status.cancelled");
-    default:
-      return item.status;
-  }
-}
-
 export function ImagePanel() {
   const { t } = useTranslation();
-  const current = useImageStore((state) => state.current);
+  const image = useImageStore();
+  const { current, starting } = image;
   const queueActive = useQueueStore((state) => state.active);
   const queueItems = useQueueStore((state) => state.items);
   const queueRunning = useQueueStore((state) => state.running);
@@ -50,102 +34,49 @@ export function ImagePanel() {
   const modalBlocksShortcuts = useUiStore(
     (state) => state.modalBlocksShortcuts,
   );
-  const [starting, setStarting] = useState(false);
+  const cancelPending = isCancelPending(image);
+  const busy = isProcessBusy(image) || queueRunning;
   const [cancelling, setCancelling] = useState(false);
   const cancellingRef = useRef(false);
 
   const isProcessing = current?.status === "processing";
   const showCancel = queueActive
     ? queueRunning || cancelling
-    : isProcessing || cancelling || isCancelPending();
+    : isProcessing || cancelling || cancelPending;
   const hasImage = Boolean(current);
   const isDone = current?.status === "done";
   const canShowInFolder = isDone && Boolean(current?.outputPath);
   // Strict: never Process on Turbo or an undownloaded quality mode.
   const modeReady = isProcessableMode(mode, models);
 
-  const pendingCount = queueItems.filter((i) => i.status === "pending").length;
-  const doneCount = queueItems.filter((i) => i.status === "done").length;
-  const failedCount = queueItems.filter((i) => i.status === "failed").length;
-  const processingItem = queueItems.find((i) => i.status === "processing");
+  const { pending, done, failed, processing } = summarizeQueue(queueItems);
 
-  const processDisabled = queueActive
-    ? starting ||
-      cancelling ||
-      isUiLocked() ||
-      pendingCount === 0 ||
-      !modeReady ||
-      modalBlocksShortcuts
-    : !hasImage ||
-      starting ||
-      cancelling ||
-      !modeReady ||
-      isProcessBusy() ||
-      modalBlocksShortcuts;
+  const processDisabled =
+    busy ||
+    cancelling ||
+    !modeReady ||
+    modalBlocksShortcuts ||
+    (queueActive ? !pending : !hasImage);
 
-  const handleProcess = async () => {
-    if (processDisabled) return;
-    setStarting(true);
-    try {
-      if (queueActive) {
-        await startQueueProcess();
-      } else {
-        await startProcess(prodStartProcessDeps());
-      }
-    } finally {
-      setStarting(false);
-    }
+  const handleProcess = () => {
+    if (!processDisabled)
+      void (queueActive ? startQueueProcess() : startProcess());
   };
 
-  const handleCancel = () => {
-    if (cancellingRef.current) return;
-    if (queueActive) {
-      if (!queueRunning) return;
-      cancellingRef.current = true;
-      setCancelling(true);
-      void cancelQueueProcess().finally(() => {
-        cancellingRef.current = false;
-        setCancelling(false);
-      });
-      return;
-    }
-    if (!isProcessing && !isCancelPending()) return;
+  const handleCancel = async () => {
+    if (cancellingRef.current || !showCancel) return;
     cancellingRef.current = true;
     setCancelling(true);
-    void cancelProcess(prodCancelDeps()).finally(() => {
+    try {
+      await (queueActive ? cancelQueueProcess() : cancelProcess());
+    } finally {
       cancellingRef.current = false;
       setCancelling(false);
-    });
-  };
-
-  const handleShowInFolder = async () => {
-    if (!current?.outputPath) return;
-    try {
-      await revealItemInDir(current.outputPath);
-    } catch (err) {
-      console.error("reveal in folder failed", err);
-      showAppErrorNotice(err, {
-        copy: formatRevealFailedNotice(),
-        code: "reveal_failed",
-      });
     }
   };
 
-  // Progress and "Show in folder" slide open and closed instead of popping.
   const progress = usePresentValue(
-    queueActive
-      ? queueRunning &&
-          processingItem && {
-            id: processingItem.id,
-            stage: processingItem.stage,
-            progress: processingItem.progress,
-          }
-      : current &&
-          isProcessing && {
-            id: current.id,
-            stage: current.stage,
-            progress: current.progress,
-          },
+    queueActive ? queueRunning && processing : isProcessing && current,
   );
   const showInFolder = usePresentValue(
     canShowInFolder && !showCancel && !queueActive,
@@ -157,26 +88,22 @@ export function ImagePanel() {
 
   let statusText: string | null;
   if (queueActive) {
-    if (queueRunning && processingItem) {
+    if (queueRunning && processing) {
       statusText = t("imagePanel.queueRunningStatus", {
-        done: doneCount,
+        done,
         total: queueItems.length,
-        name: fileNameFromPath(processingItem.inputPath),
-        stage: stageLabel(processingItem.stage, t),
+        name: fileNameFromPath(processing.inputPath),
+        stage: stageLabel(processing.stage, t),
       });
     } else if (cancelling) {
       statusText = t("status.cancelling");
-    } else if (failedCount) {
-      statusText = t("imagePanel.queueIdleStatusWithFailed", {
-        total: queueItems.length,
-        pending: pendingCount,
-        failed: failedCount,
-      });
     } else {
-      statusText = t("imagePanel.queueIdleStatus", {
-        total: queueItems.length,
-        pending: pendingCount,
-      });
+      statusText = t(
+        failed
+          ? "imagePanel.queueIdleStatusWithFailed"
+          : "imagePanel.queueIdleStatus",
+        { total: queueItems.length, pending, failed },
+      );
     }
   } else if (!current) {
     statusText = t("imagePanel.nothingToProcess");
@@ -186,11 +113,11 @@ export function ImagePanel() {
     statusText = t("status.cancelling");
   } else if (errorTitle) {
     statusText = t("imagePanel.statusWithError", {
-      status: statusLabel(current, t),
+      status: t(`status.${current.status}`),
       error: errorTitle,
     });
   } else {
-    statusText = statusLabel(current, t);
+    statusText = t(`status.${current.status}`);
   }
 
   return (
@@ -208,7 +135,7 @@ export function ImagePanel() {
 
       {statusText !== null && (
         <div
-          className={`image-panel-status${current?.status === "error" || failedCount > 0 ? " is-error" : ""}`}
+          className={`image-panel-status${current?.status === "error" || failed > 0 ? " is-error" : ""}`}
         >
           {statusText}
         </div>
@@ -217,7 +144,12 @@ export function ImagePanel() {
       <div className="image-panel-actions">
         {showInFolder.rendered && (
           <Collapse open={showInFolder.open}>
-            <button type="button" onClick={() => void handleShowInFolder()}>
+            <button
+              type="button"
+              onClick={() =>
+                current?.outputPath && void revealPath(current.outputPath)
+              }
+            >
               {t("imagePanel.showInFolder")}
             </button>
           </Collapse>
@@ -232,14 +164,14 @@ export function ImagePanel() {
                 ? t("imagePanel.processPendingTitle")
                 : t("imagePanel.processTitle")
             }
-            onClick={() => void handleProcess()}
+            onClick={handleProcess}
             disabled={processDisabled}
             aria-disabled={processDisabled}
           >
             {starting
               ? t("status.starting")
               : queueActive
-                ? pendingCount > 0
+                ? pending > 0
                   ? t("imagePanel.processAll")
                   : t("imagePanel.process")
                 : isDone

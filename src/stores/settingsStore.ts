@@ -1,12 +1,21 @@
-import { useStore } from "zustand/react";
-import { createStore } from "zustand/vanilla";
+import { create } from "zustand";
+import { formatModelsUnavailableNotice } from "../lib/errorCopy";
 import {
   type ModelMeta,
   type ModelMode,
   PREFERRED_DEFAULT_MODE,
   resolveMode,
 } from "../lib/models";
-import type { GpuInfo, JobTimings, RuntimeInfo } from "../lib/tauri";
+import { showAppNotice } from "../lib/showAppErrorNotice";
+import {
+  type GpuInfo,
+  invokeGetConfig,
+  invokeGetRuntimeInfo,
+  invokeListModels,
+  invokeRunBenchmark,
+  type JobTimings,
+  type RuntimeInfo,
+} from "../lib/tauri";
 import type { Theme } from "../lib/theme";
 
 export type SettingsState = {
@@ -21,61 +30,65 @@ export type SettingsState = {
   lastJobTimings: JobTimings | null;
 };
 
-export type SettingsActions = {
-  setMode: (mode: ModelMode) => void;
-  /** Replace catalog and reconcile `mode` against ready models. */
-  applyModels: (models: ModelMeta[]) => void;
-  /** Optimistic download-complete flag before list_models refresh. */
-  markModelDownloaded: (modelId: string) => void;
-  setOutputDir: (outputDir: string | null) => void;
-  setEp: (ep: string | null) => void;
-  setTheme: (theme: Theme) => void;
-  setGpuInfo: (gpuInfo: GpuInfo | null) => void;
-  setRuntimeInfo: (runtimeInfo: RuntimeInfo | null) => void;
-  setLastJobTimings: (lastJobTimings: JobTimings | null) => void;
-};
+export const useSettingsStore = create<SettingsState>(() => ({
+  mode: PREFERRED_DEFAULT_MODE,
+  models: [],
+  outputDir: null,
+  ep: null,
+  theme: "system",
+  gpuInfo: null,
+  runtimeInfo: null,
+  lastJobTimings: null,
+}));
 
-export const settingsStore = createStore<SettingsState & SettingsActions>(
-  (set) => ({
-    // Preferred quality mode until App reconciles against list_models.
-    mode: PREFERRED_DEFAULT_MODE,
-    models: [],
-    outputDir: null,
-    ep: null,
-    theme: "system",
-    gpuInfo: null,
-    runtimeInfo: null,
-    lastJobTimings: null,
-    setMode: (mode) => set({ mode }),
-    applyModels: (models) =>
-      set((state) => ({
-        models,
-        mode: resolveMode(state.mode, models),
-      })),
-    markModelDownloaded: (modelId) =>
-      set((state) => ({
-        models: state.models.map((m) =>
-          m.id === modelId ? { ...m, downloaded: true } : m,
-        ),
-      })),
-    setOutputDir: (outputDir) => set({ outputDir }),
-    setEp: (ep) => set({ ep }),
-    setTheme: (theme) => set({ theme }),
-    setGpuInfo: (gpuInfo) => set({ gpuInfo }),
-    setRuntimeInfo: (runtimeInfo) => set({ runtimeInfo }),
-    setLastJobTimings: (lastJobTimings) => set({ lastJobTimings }),
-  }),
-);
+export const settingsStore = useSettingsStore;
 
-export function useSettingsStore(): SettingsState & SettingsActions;
-export function useSettingsStore<T>(
-  selector: (state: SettingsState & SettingsActions) => T,
-): T;
-export function useSettingsStore<T>(
-  selector?: (state: SettingsState & SettingsActions) => T,
-): (SettingsState & SettingsActions) | T {
-  return useStore(
-    settingsStore,
-    selector ?? ((state) => state as unknown as T),
-  );
+/** Select the newly downloaded model immediately, even if refreshing the catalog is slow. */
+export function selectDownloadedModel(mode: ModelMode) {
+  settingsStore.setState(({ models }) => ({
+    mode,
+    models: models.map((m) => (m.id === mode ? { ...m, downloaded: true } : m)),
+  }));
+}
+
+export async function refreshModels(
+  source: "startup" | "download",
+  isCurrent: () => boolean,
+) {
+  const startup = source === "startup";
+  try {
+    const models = await invokeListModels();
+    if (!isCurrent()) return;
+    const current = startup
+      ? PREFERRED_DEFAULT_MODE
+      : settingsStore.getState().mode;
+    settingsStore.setState({ models, mode: resolveMode(current, models) });
+  } catch (err) {
+    console.error("failed to list models", err);
+    if (!isCurrent()) return;
+    // A failed refresh should keep the last usable catalog.
+    if (startup)
+      settingsStore.setState({ mode: PREFERRED_DEFAULT_MODE, models: [] });
+    showAppNotice(
+      formatModelsUnavailableNotice(),
+      "warning",
+      startup ? "first_run_models" : "list_models_refresh",
+    );
+  }
+}
+
+export async function runBenchmark(isCurrent = () => true) {
+  const { gpu } = await invokeRunBenchmark();
+  if (!isCurrent()) return;
+  settingsStore.setState({ gpuInfo: gpu });
+  const config = await invokeGetConfig();
+  if (isCurrent()) settingsStore.setState({ ep: config.execution_provider });
+}
+
+export async function refreshRuntimeInfo() {
+  try {
+    settingsStore.setState({ runtimeInfo: await invokeGetRuntimeInfo() });
+  } catch (err) {
+    console.error("get_runtime_info failed", err);
+  }
 }

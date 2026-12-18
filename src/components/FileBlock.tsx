@@ -1,82 +1,54 @@
 import { useTranslation } from "react-i18next";
-import { isUiLocked } from "../lib/busy";
+import { useUiLocked } from "../lib/busy";
 import { clearCurrent } from "../lib/currentImage";
-import { setFolderWatch } from "../lib/folderWatch";
+
 import { openImageFile } from "../lib/openImage";
-import { folderDisplayName, pickAndOpenFolder } from "../lib/queue";
+import {
+  folderDisplayName,
+  pickAndOpenFolder,
+  setFolderWatch,
+} from "../lib/queue";
 import { useImageStore } from "../stores/imageStore";
 import { fileNameFromPath, useQueueStore } from "../stores/queueStore";
-import { useSettingsStore } from "../stores/settingsStore";
 
 export function FileBlock() {
   const { t } = useTranslation();
-  const current = useImageStore((state) => state.current);
+  const inputPath = useImageStore((state) => state.current?.inputPath);
   const queueActive = useQueueStore((state) => state.active);
-  const queueItems = useQueueStore((state) => state.items);
+  const count = useQueueStore((state) => state.items.length);
   const source = useQueueStore((state) => state.source);
-  const mode = useSettingsStore((state) => state.mode);
-  const outputDir = useSettingsStore((state) => state.outputDir);
-  const busy = isUiLocked();
+  const busy = useUiLocked();
 
-  const handleSelect = async () => {
-    await openImageFile({ mode, outputDir });
-  };
-
-  const handleOpenFolder = async () => {
-    await pickAndOpenFolder({ mode, outputDir });
-  };
-
-  const handleRemove = () => {
-    clearCurrent();
-  };
+  const empty = !queueActive && !inputPath;
+  const folder = queueActive && source?.kind === "folder" ? source : null;
+  const watchOn = folder?.watch ?? false;
+  const watchDisabled = busy && !watchOn;
 
   let title = t("fileBlock.noImage");
   let subtitle = t("fileBlock.selectOrOpen");
-  let titleMuted = true;
   let titleAttr: string | undefined;
-  let showWatch = false;
-  let watchOn = false;
-  let watchDisabled = false;
-  let emptyPrimary = true;
-  let showRemove = false;
-
-  if (queueActive) {
-    emptyPrimary = false;
-    titleMuted = false;
-    const n = queueItems.length;
-    if (source?.kind === "folder") {
-      title = folderDisplayName(source.path);
-      titleAttr = `${source.path} → ${source.outputDir}`;
-      showWatch = true;
-      watchOn = source.watch;
-      watchDisabled = busy && !source.watch;
-      subtitle = source.watch
-        ? t("fileBlock.watching")
-        : t("fileBlock.folderSession");
-    } else {
-      title = t("fileBlock.imagesInQueue", { count: n });
-      titleAttr = t("fileBlock.imagesInQueue", { count: n });
-      subtitle = t("fileBlock.dropMore");
-    }
-  } else if (current) {
-    emptyPrimary = false;
-    titleMuted = false;
-    title = fileNameFromPath(current.inputPath);
-    titleAttr = current.inputPath;
+  if (folder) {
+    title = folderDisplayName(folder.path);
+    titleAttr = `${folder.path} → ${folder.outputDir}`;
+    subtitle = t(watchOn ? "fileBlock.watching" : "fileBlock.folderSession");
+  } else if (queueActive) {
+    title = t("fileBlock.imagesInQueue", { count });
+    titleAttr = title;
+    subtitle = t("fileBlock.dropMore");
+  } else if (inputPath) {
+    title = fileNameFromPath(inputPath);
+    titleAttr = inputPath;
     subtitle = t("fileBlock.singleImage");
-    showRemove = true;
   }
 
   return (
     <div className="file-block">
       <div className="file-block-source" title={titleAttr}>
         <div className="file-block-source-text">
-          <strong className={titleMuted ? "is-muted" : undefined}>
-            {title}
-          </strong>
+          <strong className={empty ? "is-muted" : undefined}>{title}</strong>
           <span>{subtitle}</span>
         </div>
-        {showWatch && (
+        {folder && (
           <label
             className={`watch-toggle${watchOn ? " is-on" : ""}${watchDisabled ? " is-disabled" : ""}`}
           >
@@ -96,13 +68,13 @@ export function FileBlock() {
             <span className="watch-toggle-label">{t("fileBlock.watch")}</span>
           </label>
         )}
-        {showRemove && (
+        {!queueActive && inputPath && (
           <button
             type="button"
             className="file-block-remove btn-ghost"
             title={t("fileBlock.removeImage")}
             aria-label={t("fileBlock.removeImage")}
-            onClick={handleRemove}
+            onClick={clearCurrent}
             disabled={busy}
           >
             {t("common.remove")}
@@ -113,9 +85,9 @@ export function FileBlock() {
       <div className="file-block-actions">
         <button
           type="button"
-          className={emptyPrimary ? "btn-primary" : undefined}
+          className={empty ? "btn-primary" : undefined}
           title={t("fileBlock.selectImageTitle")}
-          onClick={() => void handleSelect()}
+          onClick={openImageFile}
           disabled={busy}
         >
           {t("fileBlock.selectImage")}
@@ -123,7 +95,7 @@ export function FileBlock() {
         <button
           type="button"
           title={t("fileBlock.openFolderTitle")}
-          onClick={() => void handleOpenFolder()}
+          onClick={pickAndOpenFolder}
           disabled={busy}
         >
           {t("fileBlock.openFolder")}

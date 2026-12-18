@@ -1,77 +1,46 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 
-type DragDropPayload = {
-  paths: string[];
-};
-
-export type TauriFileDropState = {
-  isDragging: boolean;
-  paths: string[] | null;
-};
-
-export function useTauriFileDrop(): TauriFileDropState {
+export function useTauriFileDrop(onDrop: (paths: string[]) => void) {
   const [isDragging, setIsDragging] = useState(false);
-  const [paths, setPaths] = useState<string[] | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    let closed = false;
     const unsubs: (() => void)[] = [];
-
-    const setup = async () => {
-      try {
-        const dragOverUnsub = await listen("tauri://drag-over", () => {
-          if (!cancelled) setIsDragging(true);
-        });
-        if (cancelled) {
-          dragOverUnsub();
-          return;
-        }
-        unsubs.push(dragOverUnsub);
-        const dragLeaveUnsub = await listen("tauri://drag-leave", () => {
-          if (!cancelled) setIsDragging(false);
-        });
-        if (cancelled) {
-          dragLeaveUnsub();
-          return;
-        }
-        unsubs.push(dragLeaveUnsub);
-        const dragDropUnsub = await listen<DragDropPayload>(
-          "tauri://drag-drop",
-          (event) => {
-            if (cancelled) return;
-            setIsDragging(false);
-            setPaths(event.payload.paths);
-          },
-        );
-        if (cancelled) {
-          dragDropUnsub();
-          return;
-        }
-        unsubs.push(dragDropUnsub);
-      } catch (err) {
-        console.error("file drop listeners failed", err);
-        for (const u of unsubs) u();
-        unsubs.length = 0;
-      }
-    };
-
-    void setup();
-
-    // DEV / e2e: allow programmatic drop injection (Playwright + computer-use).
-    if (import.meta.env.DEV || import.meta.env.VITE_E2E === "1") {
-      window.__swiftmaskInjectDrop = (paths: string[]) => {
-        setPaths(paths);
-      };
+    function dispose() {
+      closed = true;
+      for (const unsubscribe of unsubs.splice(0)) unsubscribe();
     }
 
-    return () => {
-      cancelled = true;
-      for (const unsub of unsubs) {
-        unsub();
-      }
-    };
-  }, []);
+    function subscribe<T>(event: string, handler: (payload: T) => void) {
+      void listen<T>(event, ({ payload }) => {
+        if (!closed) handler(payload);
+      })
+        .then((unsubscribe) => {
+          if (closed) unsubscribe();
+          else unsubs.push(unsubscribe);
+        })
+        .catch((err) => {
+          console.error("file drop listeners failed", err);
+          dispose();
+        });
+    }
 
-  return { isDragging, paths };
+    subscribe("tauri://drag-over", () => setIsDragging(true));
+    subscribe("tauri://drag-leave", () => setIsDragging(false));
+    subscribe<{ paths: string[] }>("tauri://drag-drop", ({ paths }) => {
+      setIsDragging(false);
+      onDrop(paths);
+    });
+
+    if (import.meta.env.DEV || import.meta.env.VITE_E2E === "1")
+      window.__swiftmaskInjectDrop = onDrop;
+    return () => {
+      dispose();
+      if (window.__swiftmaskInjectDrop === onDrop)
+        delete window.__swiftmaskInjectDrop;
+    };
+  }, [onDrop]);
+
+  return isDragging;
 }

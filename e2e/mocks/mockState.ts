@@ -1,21 +1,11 @@
 import { MODEL_REGISTRY, type ModelMeta } from "../../src/lib/models";
 
+import type { BenchmarkResult, Config, GpuInfo } from "../../src/lib/tauri";
+
 export type MockConfig = {
-  config: {
-    execution_provider: string | null;
-    output_dir: string | null;
-  };
-  gpuInfo: {
-    vendor: string;
-    vram_bytes: number | null;
-    available_eps: string[];
-    unavailable_eps: { ep: string; kind: string; detail: string }[];
-    optimization: string;
-  };
-  benchmarkResult: {
-    ep_latencies: { ep: string; seconds: number }[];
-    winner_ep: string;
-  };
+  config: Config;
+  gpuInfo: GpuInfo;
+  benchmarkResult: Omit<BenchmarkResult, "gpu">;
   models: ModelMeta[];
 };
 
@@ -55,11 +45,13 @@ function defaultModels(): ModelMeta[] {
   }));
 }
 
-function createDefaultConfig(): MockConfig {
+export function createDefaultConfig(
+  output_dir: string | null = null,
+): MockConfig {
   return {
     config: {
       execution_provider: "cpu",
-      output_dir: null,
+      output_dir,
     },
     gpuInfo: {
       vendor: "NVIDIA",
@@ -84,22 +76,25 @@ export function getMockState(): MockState {
     throw new Error("SwiftMask mocks only run in a browser");
   }
 
-  const w = window as unknown as { __SWIFTMASK_MOCK__?: MockState };
-  if (!w.__SWIFTMASK_MOCK__) {
-    w.__SWIFTMASK_MOCK__ = {
-      config: createDefaultConfig(),
-      listeners: {},
-      calls: [],
-      fixtureBytes: new Uint8Array(),
-      dialogOpenResult: null,
-      dialogAskResult: true,
-      dialogMessageResult: "Ok",
-      pickFolderResult: null,
-      pickOutputDirResult: null,
-      folderImages: {},
-      existingPaths: [],
-      folderPaths: [],
-    };
-  }
-  return w.__SWIFTMASK_MOCK__;
+  window.__SWIFTMASK_MOCK__ ??= {
+    config: createDefaultConfig(),
+    listeners: {},
+    calls: [],
+    fixtureBytes: new Uint8Array(),
+    ...defaultOptions(),
+  };
+  return window.__SWIFTMASK_MOCK__;
+}
+
+export function defaultOptions() {
+  return {
+    dialogOpenResult: null,
+    dialogAskResult: true,
+    dialogMessageResult: "Ok",
+    pickFolderResult: null,
+    pickOutputDirResult: null,
+    folderImages: {},
+    existingPaths: [],
+    folderPaths: [],
+  };
 }

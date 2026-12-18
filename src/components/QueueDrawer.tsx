@@ -1,4 +1,3 @@
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import alertIcon from "../assets/icons/queue/alert.svg?raw";
@@ -6,30 +5,35 @@ import checkIcon from "../assets/icons/queue/check.svg?raw";
 import externalLinkIcon from "../assets/icons/queue/external-link.svg?raw";
 import rotateCcwIcon from "../assets/icons/queue/rotate-ccw.svg?raw";
 import xIcon from "../assets/icons/queue/x.svg?raw";
-import { formatRevealFailedNotice } from "../lib/errorCopy";
-import { clearQueue, removeQueueItem, selectQueueItem } from "../lib/queue";
-import { showAppErrorNotice } from "../lib/showAppErrorNotice";
+import { clearQueue } from "../lib/queue";
+import { revealPath } from "../lib/revealPath";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import {
   fileNameFromPath,
   type QueueItem,
-  queueStore,
-  resolveQueuePreviewId,
+  resolveQueuePreview,
+  summarizeQueue,
   useQueueStore,
 } from "../stores/queueStore";
 import { InlineSvg } from "./InlineSvg";
 
-async function revealPath(path: string) {
-  try {
-    await revealItemInDir(path);
-  } catch (err) {
-    console.error("reveal in folder failed", err);
-    showAppErrorNotice(err, {
-      copy: formatRevealFailedNotice(),
-      code: "reveal_failed",
-    });
-  }
-}
+const ROW_ACTIONS = {
+  retry: {
+    icon: rotateCcwIcon,
+    title: "queueDrawer.retry",
+    aria: "queueDrawer.retryAria",
+  },
+  reveal: {
+    icon: externalLinkIcon,
+    title: "queueDrawer.showInFolder",
+    aria: "queueDrawer.showInFolderAria",
+  },
+  remove: {
+    icon: xIcon,
+    title: "queueDrawer.removeFromQueue",
+    aria: "queueDrawer.removeAria",
+  },
+} as const;
 
 function StatusMark({ item }: { item: QueueItem }) {
   if (item.status === "done") {
@@ -58,13 +62,10 @@ function rowTitle(item: QueueItem): string {
 
 export function QueueDrawer() {
   const { t } = useTranslation();
-  const items = useQueueStore((s) => s.items);
-  const selectedId = useQueueStore((s) => s.selectedId);
-  const pinnedId = useQueueStore((s) => s.pinnedId);
-  const drawerOpen = useQueueStore((s) => s.drawerOpen);
-  const running = useQueueStore((s) => s.running);
-  const source = useQueueStore((s) => s.source);
-  const toggleDrawer = useQueueStore((s) => s.toggleDrawer);
+  const queue = useQueueStore();
+  const { items, selectedId, drawerOpen, running, source, clearByStatus } =
+    queue;
+  const preview = resolveQueuePreview(queue);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -90,11 +91,7 @@ export function QueueDrawer() {
   }, [menuOpen]);
 
   const total = items.length;
-  const done = items.filter((i) => i.status === "done").length;
-  const failed = items.filter((i) => i.status === "failed").length;
-  const processing = items.find((i) => i.status === "processing");
-  const previewId = resolveQueuePreviewId({ items, pinnedId, selectedId });
-  const preview = items.find((i) => i.id === previewId);
+  const { done, failed, processing } = summarizeQueue(items);
   const summaryName = preview
     ? fileNameFromPath(preview.inputPath)
     : t("queueDrawer.noSelection");
@@ -106,7 +103,45 @@ export function QueueDrawer() {
         ? t("queueDrawer.pillRunning", { done, total })
         : t("queueDrawer.pillPending", { done, total });
 
-  const closeMenu = () => setMenuOpen(false);
+  function menuItem(label: string, action: () => void, disabled = false) {
+    return (
+      <button
+        type="button"
+        role="menuitem"
+        disabled={disabled}
+        onClick={() => {
+          setMenuOpen(false);
+          action();
+        }}
+      >
+        {label}
+      </button>
+    );
+  }
+
+  function rowAction(action: keyof typeof ROW_ACTIONS, item: QueueItem) {
+    const { icon, title, aria } = ROW_ACTIONS[action];
+    const name = fileNameFromPath(
+      action === "reveal" ? item.outputPath : item.inputPath,
+    );
+    return (
+      <button
+        type="button"
+        className={`queue-row-${action} btn-ghost`}
+        title={t(title)}
+        aria-label={t(aria, { name })}
+        disabled={action === "retry" && running}
+        tabIndex={drawerOpen ? 0 : -1}
+        onClick={() => {
+          if (action === "reveal") void revealPath(item.outputPath);
+          else if (action === "retry") queue.resetToPending(item.id);
+          else queue.remove(item.id);
+        }}
+      >
+        <InlineSvg svg={icon} className="queue-row-icon" aria-hidden />
+      </button>
+    );
+  }
 
   const overflowMenu = (
     <div className="queue-overflow" ref={menuRef}>
@@ -127,74 +162,30 @@ export function QueueDrawer() {
         <div
           className={`queue-menu${menuPresence.open ? " is-open" : ""}`}
           role="menu"
-          inert={menuOpen ? undefined : true}
+          inert={!menuOpen}
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              closeMenu();
-              queueStore.getState().clearByStatus("done");
-            }}
-          >
-            {t("queueDrawer.clearCompleted")}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              closeMenu();
-              queueStore.getState().clearByStatus("failed");
-            }}
-          >
-            {t("queueDrawer.clearFailed")}
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            disabled={running}
-            onClick={() => {
-              closeMenu();
-              queueStore.getState().clearByStatus("pending");
-            }}
-          >
-            {t("queueDrawer.clearPending")}
-          </button>
-          {failed > 0 && (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={running}
-              onClick={() => {
-                closeMenu();
-                queueStore.getState().retryAllFailed();
-              }}
-            >
-              {t("queueDrawer.retryFailed")}
-            </button>
+          {menuItem(t("queueDrawer.clearCompleted"), () =>
+            clearByStatus("done"),
           )}
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              closeMenu();
-              void clearQueue();
-            }}
-          >
-            {t("queueDrawer.clearAll")}
-          </button>
-          {source?.kind === "folder" && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                closeMenu();
-                void revealPath(source.outputDir);
-              }}
-            >
-              {t("queueDrawer.openOutputs")}
-            </button>
+          {menuItem(t("queueDrawer.clearFailed"), () =>
+            clearByStatus("failed"),
           )}
+          {menuItem(
+            t("queueDrawer.clearPending"),
+            () => clearByStatus("pending"),
+            running,
+          )}
+          {failed > 0 &&
+            menuItem(
+              t("queueDrawer.retryFailed"),
+              queue.retryAllFailed,
+              running,
+            )}
+          {menuItem(t("queueDrawer.clearAll"), clearQueue)}
+          {source?.kind === "folder" &&
+            menuItem(t("queueDrawer.openOutputs"), () =>
+              revealPath(source.outputDir),
+            )}
         </div>
       )}
     </div>
@@ -210,7 +201,7 @@ export function QueueDrawer() {
           title={
             drawerOpen ? t("queueDrawer.collapse") : t("queueDrawer.expand")
           }
-          onClick={() => toggleDrawer()}
+          onClick={queue.toggleDrawer}
         >
           <span className="queue-drawer-chev" aria-hidden>
             ▾
@@ -243,7 +234,7 @@ export function QueueDrawer() {
       <div
         className="queue-drawer-panel"
         aria-hidden={!drawerOpen}
-        inert={!drawerOpen ? true : undefined}
+        inert={!drawerOpen}
       >
         <div className="queue-drawer-body">
           <div className="queue-list-header">
@@ -268,7 +259,7 @@ export function QueueDrawer() {
                     <button
                       type="button"
                       className="queue-row-main"
-                      onClick={() => selectQueueItem(item.id)}
+                      onClick={() => queue.select(item.id)}
                       title={rowTitle(item)}
                       tabIndex={drawerOpen ? 0 : -1}
                     >
@@ -280,61 +271,11 @@ export function QueueDrawer() {
                       </span>
                       <span className="queue-name">{name}</span>
                     </button>
-                    {item.status === "failed" && (
-                      <button
-                        type="button"
-                        className="queue-row-retry btn-ghost"
-                        title={t("queueDrawer.retry")}
-                        aria-label={t("queueDrawer.retryAria", { name })}
-                        disabled={running}
-                        tabIndex={drawerOpen ? 0 : -1}
-                        onClick={() =>
-                          queueStore.getState().resetToPending(item.id)
-                        }
-                      >
-                        <InlineSvg
-                          svg={rotateCcwIcon}
-                          className="queue-row-icon"
-                          aria-hidden
-                        />
-                      </button>
-                    )}
-                    {item.status === "done" && item.outputPath && (
-                      <button
-                        type="button"
-                        className="queue-row-reveal btn-ghost"
-                        title={t("queueDrawer.showInFolder")}
-                        aria-label={t("queueDrawer.showInFolderAria", {
-                          name: fileNameFromPath(item.outputPath),
-                        })}
-                        tabIndex={drawerOpen ? 0 : -1}
-                        onClick={() => {
-                          void revealPath(item.outputPath);
-                        }}
-                      >
-                        <InlineSvg
-                          svg={externalLinkIcon}
-                          className="queue-row-icon"
-                          aria-hidden
-                        />
-                      </button>
-                    )}
-                    {item.status !== "processing" && (
-                      <button
-                        type="button"
-                        className="queue-row-remove btn-ghost"
-                        title={t("queueDrawer.removeFromQueue")}
-                        aria-label={t("queueDrawer.removeAria", { name })}
-                        tabIndex={drawerOpen ? 0 : -1}
-                        onClick={() => removeQueueItem(item.id)}
-                      >
-                        <InlineSvg
-                          svg={xIcon}
-                          className="queue-row-icon"
-                          aria-hidden
-                        />
-                      </button>
-                    )}
+                    {item.status === "failed" && rowAction("retry", item)}
+                    {item.status === "done" &&
+                      item.outputPath &&
+                      rowAction("reveal", item)}
+                    {item.status !== "processing" && rowAction("remove", item)}
                   </div>
                   {item.status === "processing" && (
                     <div className="queue-progress" aria-hidden>

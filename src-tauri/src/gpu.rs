@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
 use crate::error::AppError;
+use crate::inference::EP_CPU;
+#[cfg(target_os = "linux")]
+use crate::inference::EP_CUDA;
 
 const NVIDIA_VENDOR_ID: u32 = 0x10DE;
 const AMD_VENDOR_ID: u32 = 0x1002;
@@ -98,7 +101,7 @@ pub fn detect_hardware() -> Result<GpuInfo, AppError> {
     }
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
-        Ok(gpu_info("unknown".into(), None, vec![ep_cpu()]))
+        Ok(gpu_info("unknown".into(), None, vec![EP_CPU.into()]))
     }
 }
 
@@ -107,21 +110,20 @@ fn detect_gpu_linux() -> Result<GpuInfo, AppError> {
     let nvidia_present = std::path::Path::new("/dev/nvidia0").exists()
         || std::path::Path::new("/dev/nvidiactl").exists();
 
-    let mut info = run_lspci()
-        .map(|output| parse_lspci(&output))
-        .unwrap_or_else(|_| gpu_info("unknown".into(), None, vec![ep_cpu()]));
-
-    if (nvidia_present || info.vendor == "NVIDIA") && !info.available_eps.contains(&ep_cuda()) {
-        info.available_eps.insert(0, ep_cuda());
-    }
-
+    let output = std::process::Command::new("lspci")
+        .arg("-nn")
+        .output()
+        .ok()
+        .filter(|out| out.status.success());
+    let bytes = output.as_ref().map_or(&[][..], |out| out.stdout.as_slice());
+    let mut info = parse_lspci(&String::from_utf8_lossy(bytes));
     if nvidia_present || info.vendor == "NVIDIA" {
-        if let Some(vram) = query_nvidia_vram() {
-            info.vram_bytes = Some(vram);
-            info.optimization = optimization_label(info.vram_bytes);
+        if !info.available_eps.iter().any(|ep| ep == EP_CUDA) {
+            info.available_eps.insert(0, EP_CUDA.into());
         }
+        info.vram_bytes = query_nvidia_vram();
+        info.optimization = optimization_label(info.vram_bytes);
     }
-
     Ok(info)
 }
 
@@ -140,61 +142,34 @@ fn query_nvidia_vram() -> Option<u64> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_lspci() -> Result<String, AppError> {
-    let output = std::process::Command::new("lspci")
-        .arg("-nn")
-        .output()
-        .map_err(|e| AppError::Gpu(format!("lspci not available: {}", e)))?;
-    if !output.status.success() {
-        return Err(AppError::Gpu("lspci failed".into()));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-#[cfg(target_os = "linux")]
 fn parse_lspci(output: &str) -> GpuInfo {
-    let mut vendor_id = None;
-    let mut vendor = None;
-
-    for line in output.lines() {
+    let adapter = output.lines().find(|line| {
         let lower = line.to_lowercase();
-        if lower.contains("vga compatible controller") || lower.contains("3d controller") {
-            for segment in line.split('[').skip(1) {
-                if let Some(end) = segment.find(']') {
-                    let content = segment[..end].split_whitespace().next().unwrap_or("");
-                    if let Some(colon) = content.find(':') {
-                        let left = &content[..colon];
-                        let right = &content[colon + 1..];
-                        if is_hex_4(left) && is_hex_4(right) {
-                            if let Ok(vid) = u32::from_str_radix(left, 16) {
-                                vendor_id = Some(vid);
-                                vendor = Some(vid_to_vendor(vid));
-                                break;
-                            }
-                        }
-                    }
-                }
+        lower.contains("vga compatible controller") || lower.contains("3d controller")
+    });
+    let vendor_id = adapter.and_then(|line| {
+        line.split('[').skip(1).find_map(|segment| {
+            let (label, _) = segment.split_once(']')?;
+            let (vendor, device) = label.split_whitespace().next()?.split_once(':')?;
+            if ![vendor, device]
+                .iter()
+                .all(|id| id.len() == 4 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                return None;
             }
-            break;
-        }
-    }
+            u32::from_str_radix(vendor, 16).ok()
+        })
+    });
 
     let available_eps = if vendor_id == Some(NVIDIA_VENDOR_ID) {
-        vec![ep_cuda(), ep_cpu()]
+        vec![EP_CUDA.into(), EP_CPU.into()]
     } else {
-        vec![ep_cpu()]
+        vec![EP_CPU.into()]
     };
-
-    gpu_info(
-        vendor.unwrap_or_else(|| "unknown".to_string()),
-        None,
-        available_eps,
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn is_hex_4(s: &str) -> bool {
-    s.len() == 4 && s.chars().all(|c| c.is_ascii_hexdigit())
+    let vendor = vendor_id
+        .map(vid_to_vendor)
+        .unwrap_or_else(|| "unknown".into());
+    gpu_info(vendor, None, available_eps)
 }
 
 fn vid_to_vendor(vid: u32) -> String {
@@ -204,20 +179,6 @@ fn vid_to_vendor(vid: u32) -> String {
         INTEL_VENDOR_ID => "Intel".into(),
         _ => format!("0x{:04X}", vid),
     }
-}
-
-fn ep_cpu() -> String {
-    "cpu".into()
-}
-
-#[cfg(target_os = "linux")]
-fn ep_cuda() -> String {
-    "cuda".into()
-}
-
-#[cfg(target_os = "windows")]
-fn ep_directml() -> String {
-    "directml".into()
 }
 
 // Not exported by windows 0.58 DXCore; GUID from DirectX-Headers (D3D12_GENERIC_ML).
@@ -388,7 +349,7 @@ fn detect_gpu_windows() -> Result<GpuInfo, AppError> {
             ("unknown".into(), None)
         }
     };
-    let available_eps = vec![ep_directml(), ep_cpu()];
+    let available_eps = vec![crate::inference::EP_DIRECTML.into(), EP_CPU.into()];
 
     Ok(gpu_info(vendor, vram_bytes, available_eps))
 }
@@ -400,7 +361,6 @@ pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
     crate::inference::invalidate_all_sessions();
     crate::ep_probe::forget_all();
     let gpu_info = detect_gpu()?;
-    let available_eps = gpu_info.available_eps.clone();
 
     let img = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
         64,
@@ -414,10 +374,10 @@ pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
 
     let mut ep_latencies = Vec::new();
     // Only providers that passed their probe, so a "CUDA" time is never a CPU run.
-    for ep in available_eps {
+    for ep in &gpu_info.available_eps {
         let seconds = crate::inference::with_session(
             "u2netp",
-            &ep,
+            ep,
             || Ok(crate::inference::U2NETP_MODEL_BYTES.to_vec()),
             |session| {
                 let _warmup = crate::inference::run(session, &tensor)?;
@@ -442,7 +402,7 @@ pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
         .map(|l| l.ep.clone())
-        .unwrap_or_else(ep_cpu);
+        .unwrap_or_else(|| EP_CPU.into());
 
     persist_ep(app, &winner)?;
 
@@ -453,11 +413,10 @@ pub fn run_benchmark(app: &AppHandle) -> Result<BenchmarkResult, AppError> {
     })
 }
 
-fn persist_ep(app: &AppHandle, ep: &str) -> Result<(), AppError> {
-    let normalized = ep.to_lowercase();
-    let mut config = crate::config::load_config(app)?;
-    config.execution_provider = Some(normalized);
-    crate::config::save_config(app, &config)?;
+pub(crate) fn persist_ep(app: &AppHandle, ep: &str) -> Result<(), AppError> {
+    crate::config::update_config(app, |config| {
+        config.execution_provider = Some(ep.to_lowercase())
+    })?;
     crate::inference::invalidate_all_sessions();
     Ok(())
 }
@@ -483,6 +442,15 @@ mod tests {
         let info = parse_lspci(output);
         assert_eq!(info.vendor, "NVIDIA");
         assert_eq!(info.available_eps, vec!["cuda", "cpu"]);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn parse_lspci_skips_invalid_ids_and_uses_first_display_adapter() {
+        let info = parse_lspci("Network controller [10de:1234]\nVGA compatible controller [10de:zzzz] [8086:0001]\n3D controller [10de:1234]");
+        assert_eq!(info.vendor, "Intel");
+        assert_eq!(info.available_eps, ["cpu"]);
+        assert_eq!(parse_lspci("").vendor, "unknown");
     }
 
     #[test]

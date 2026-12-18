@@ -1,5 +1,6 @@
-import { useStore } from "zustand/react";
-import { createStore } from "zustand/vanilla";
+import { create } from "zustand";
+import type { FallbackInfo } from "../lib/errorCopy";
+import type { AppErrorPayload } from "../lib/parseAppError";
 
 export type ImageStatus =
   | "ready"
@@ -8,12 +9,6 @@ export type ImageStatus =
   | "error"
   | "cancelled";
 
-/** Structured process error (wire `{ code, message }`). */
-export type ImageError = {
-  code: string;
-  message: string;
-};
-
 export type ImageItem = {
   id: string;
   inputPath: string;
@@ -21,23 +16,30 @@ export type ImageItem = {
   status: ImageStatus;
   progress: number;
   stage: string | null;
-  error: ImageError | null;
+  error: AppErrorPayload | null;
   /** Native fallback output directory attached to pasted clipboard pixels. */
   defaultOutputDir?: string | null;
 };
 
-export type ImageState = {
-  current: ImageItem | null;
+type CurrentImage = ImageItem & {
+  /** Unique per attempt. Keep it on optimistic cancel until the native slot is free. */
+  jobId?: string;
+  fallback?: FallbackInfo;
 };
 
-export type ImageActions = {
-  set: (item: ImageItem) => void;
-  patch: (patch: Partial<ImageItem>) => void;
+export type ImageState = {
+  current: CurrentImage | null;
+  /** From overwrite confirmation through return of the native command. */
+  starting: boolean;
+
+  set: (item: CurrentImage) => void;
+  patch: (patch: Partial<CurrentImage>) => void;
   clear: () => void;
 };
 
-export const imageStore = createStore<ImageState & ImageActions>((set) => ({
+export const useImageStore = create<ImageState>((set) => ({
   current: null,
+  starting: false,
   set: (item) => set({ current: item }),
   patch: (patch) =>
     set((state) =>
@@ -46,12 +48,4 @@ export const imageStore = createStore<ImageState & ImageActions>((set) => ({
   clear: () => set({ current: null }),
 }));
 
-export function useImageStore(): ImageState & ImageActions;
-export function useImageStore<T>(
-  selector: (state: ImageState & ImageActions) => T,
-): T;
-export function useImageStore<T>(
-  selector?: (state: ImageState & ImageActions) => T,
-): (ImageState & ImageActions) | T {
-  return useStore(imageStore, selector ?? ((state) => state as unknown as T));
-}
+export const imageStore = useImageStore;

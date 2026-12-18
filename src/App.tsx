@@ -18,27 +18,15 @@ import i18n from "./i18n";
 import { initCurrentImageListeners, syncOutputPath } from "./lib/currentImage";
 import {
   formatFirstRunGpuDegradeNotice,
-  formatModelsUnavailableNotice,
   formatUpdateAvailableNotice,
 } from "./lib/errorCopy";
-import { PREFERRED_DEFAULT_MODE } from "./lib/models";
-import {
-  clearQueue,
-  enqueueFromDrop,
-  openFolderAsQueue,
-  selectQueueItem,
-} from "./lib/queue";
-import { cancelQueueProcess, isQueueRunActive } from "./lib/queueRunner";
+import { enqueueFromDrop, queueHasWork } from "./lib/queue";
+import { cancelQueueProcess } from "./lib/queueRunner";
 import { showAppErrorNotice, showAppNotice } from "./lib/showAppErrorNotice";
-import {
-  invokeDetectGpu,
-  invokeGetConfig,
-  invokeListModels,
-  invokeRunBenchmark,
-} from "./lib/tauri";
+import { invokeDetectGpu, invokeGetConfig } from "./lib/tauri";
 import { applyTheme, persistTheme } from "./lib/theme";
 import { checkForUpdate, STARTUP_UPDATE_CHECK_DELAY_MS } from "./lib/updater";
-import { useAnimatedPresence } from "./lib/useAnimatedPresence";
+import { usePresentValue } from "./lib/useAnimatedPresence";
 import { useKeyboardShortcuts } from "./lib/useKeyboardShortcuts";
 import { useTauriFileDrop } from "./lib/useTauriFileDrop";
 import {
@@ -46,12 +34,13 @@ import {
   onWindowDragMouseDown,
 } from "./lib/windowControls";
 import { useImageStore } from "./stores/imageStore";
+import { resolveQueuePreview, useQueueStore } from "./stores/queueStore";
 import {
-  queueStore,
-  resolveQueuePreviewId,
-  useQueueStore,
-} from "./stores/queueStore";
-import { settingsStore, useSettingsStore } from "./stores/settingsStore";
+  refreshModels,
+  runBenchmark,
+  settingsStore,
+  useSettingsStore,
+} from "./stores/settingsStore";
 import { useUiStore } from "./stores/uiStore";
 import "./App.css";
 
@@ -60,13 +49,17 @@ type SettingsShellView = "settings" | "about";
 // --duration-normal (the theme variable crossfade) plus a frame.
 const THEME_CROSSFADE_MS = 260;
 
+function handleDrop(paths: string[]) {
+  if (paths.length) void enqueueFromDrop(paths, settingsStore.getState());
+}
+
 function App() {
   const { t } = useTranslation();
-  const [settingsVisible, setSettingsVisible] = useState(false);
-  const [settingsView, setSettingsView] =
-    useState<SettingsShellView>("settings");
-  // Match --duration-normal (220ms) on .modal-backdrop / .modal-card.
-  const settingsPresence = useAnimatedPresence(settingsVisible);
+  const [settingsView, setSettingsView] = useState<SettingsShellView | null>(
+    null,
+  );
+  const settingsPresence = usePresentValue(settingsView);
+  const about = settingsPresence.value === "about";
   const [ready, setReady] = useState(false);
   const [firstRun, setFirstRun] = useState(false);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -75,9 +68,7 @@ function App() {
   const aboutEntryRef = useRef<HTMLButtonElement>(null);
   const current = useImageStore((state) => state.current);
   const queueActive = useQueueStore((state) => state.active);
-  const queueItems = useQueueStore((state) => state.items);
-  const queueSelectedId = useQueueStore((state) => state.selectedId);
-  const queuePinnedId = useQueueStore((state) => state.pinnedId);
+  const selectedQueueItem = useQueueStore(resolveQueuePreview);
   const ep = useSettingsStore((state) => state.ep);
   const unavailableEp = useSettingsStore(
     (state) =>
@@ -91,37 +82,16 @@ function App() {
   const modalBlocksShortcuts = useUiStore(
     (state) => state.modalBlocksShortcuts,
   );
-  const { isDragging, paths } = useTauriFileDrop();
-  const lastProcessedRef = useRef<string[] | null>(null);
+  const isDragging = useTauriFileDrop(handleDrop);
   const themeSyncedRef = useRef(false);
-
-  const selectedQueueItem = queueActive
-    ? (() => {
-        const id = resolveQueuePreviewId({
-          items: queueItems,
-          selectedId: queueSelectedId,
-          pinnedId: queuePinnedId,
-        });
-        return queueItems.find((i) => i.id === id) ?? queueItems[0] ?? null;
-      })()
-    : null;
 
   useEffect(() => {
     let cancelled = false;
-    let unsubscribe: (() => void) | undefined;
-
-    initCurrentImageListeners()
-      .then((unsub) => {
-        if (cancelled) {
-          unsub();
-        } else {
-          unsubscribe = unsub;
-        }
-      })
-      .catch((err: unknown) => {
-        console.error("inference listeners failed", err);
-        showAppErrorNotice(err, { code: "listeners_failed" });
-      });
+    const listeners = initCurrentImageListeners().catch((err: unknown) => {
+      if (cancelled) return;
+      console.error("inference listeners failed", err);
+      showAppErrorNotice(err, { code: "listeners_failed" });
+    });
 
     const initialize = async () => {
       try {
@@ -150,115 +120,34 @@ function App() {
           setFirstRun(true);
           // The benchmark checks each GPU provider and returns the result, so
           // a separate detect_gpu call would only check them twice.
-          const result = await invokeRunBenchmark();
+          await runBenchmark(() => !cancelled);
           if (cancelled) return;
-          settingsStore.setState({ gpuInfo: result.gpu });
-          const updated = await invokeGetConfig();
-          if (cancelled) return;
-          settingsStore.setState({ ep: updated.execution_provider });
-          // EP work is done; drop the acceleration copy before mode reconcile.
-          if (!cancelled) setFirstRun(false);
+          setFirstRun(false);
         }
       } catch (err) {
         console.error("first-run initialization failed", err);
         if (!cancelled) {
           settingsStore.setState({ ep: "cpu" });
           setFirstRun(false);
-          showAppErrorNotice(err, {
-            severity: "warning",
-            copy: formatFirstRunGpuDegradeNotice(),
-            code: "first_run_gpu",
-          });
+          showAppNotice(
+            formatFirstRunGpuDegradeNotice(),
+            "warning",
+            "first_run_gpu",
+          );
         }
       }
 
-      // Single list_models for cold start: catalog + mode for ModeSelector / Process.
-      // Uses the generic !ready blocker (not the first-run acceleration message).
-      try {
-        const models = await invokeListModels();
-        if (!cancelled) {
-          // Seed preferred mode before catalog reconcile (strict: never Turbo).
-          settingsStore.setState({ mode: PREFERRED_DEFAULT_MODE });
-          settingsStore.getState().applyModels(models);
-        }
-      } catch (err) {
-        console.error("failed to list models during init", err);
-        if (!cancelled) {
-          // Empty catalog — Process stays blocked until list_models works.
-          settingsStore.setState({ mode: PREFERRED_DEFAULT_MODE, models: [] });
-          showAppErrorNotice(err, {
-            severity: "warning",
-            copy: formatModelsUnavailableNotice(),
-            code: "first_run_models",
-          });
-        }
-      }
-
-      if (!cancelled) {
-        setReady(true);
-      }
+      if (cancelled) return;
+      await refreshModels("startup", () => !cancelled);
+      if (!cancelled) setReady(true);
     };
 
     initialize();
 
     return () => {
       cancelled = true;
-      unsubscribe?.();
+      void listeners.then((stop) => stop?.());
     };
-  }, []);
-
-  // Window-level drop → queue. Highlight is preview-only via isDragging.
-  useEffect(() => {
-    if (!paths || paths.length === 0) return;
-    if (lastProcessedRef.current === paths) return;
-    lastProcessedRef.current = paths;
-    void enqueueFromDrop(paths, { mode, outputDir });
-  }, [paths, outputDir, mode]);
-
-  // DEV computer-use helpers (not production shortcuts).
-  // Ctrl+Alt+Q multi-drop; F open folder fixture; C clear; J next row.
-  useEffect(() => {
-    if (!import.meta.env.DEV) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey && event.altKey)) return;
-      const k = event.key.toLowerCase();
-      if (k === "q") {
-        event.preventDefault();
-        window.__swiftmaskInjectDrop?.([
-          "/tmp/swiftmask-cp1-fixtures/photo-a.png",
-          "/tmp/swiftmask-cp1-fixtures/photo-b.png",
-          "/tmp/swiftmask-cp1-fixtures/photo-c.png",
-        ]);
-        return;
-      }
-      if (k === "f") {
-        event.preventDefault();
-        const { mode: m, outputDir: o } = settingsStore.getState();
-        void openFolderAsQueue("/tmp/swiftmask-cp4-folder", {
-          mode: m,
-          outputDir: o,
-        });
-        return;
-      }
-      if (k === "c") {
-        event.preventDefault();
-        void clearQueue();
-        return;
-      }
-      if (k === "j") {
-        event.preventDefault();
-        const { items, selectedId } = queueStore.getState();
-        if (items.length === 0) return;
-        const idx = Math.max(
-          0,
-          items.findIndex((i) => i.id === selectedId),
-        );
-        const next = items[(idx + 1) % items.length];
-        if (next) selectQueueItem(next.id);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   useEffect(() => {
@@ -294,45 +183,32 @@ function App() {
     if (!ready) return;
 
     let cancelled = false;
-    let heldUpdate: { close: () => Promise<void> } | null = null;
-    const timer = window.setTimeout(() => {
-      void (async () => {
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await checkForUpdate();
+        if (result.status !== "available") return;
         try {
-          const result = await checkForUpdate();
-          if (cancelled) {
-            if (result.status === "available") {
-              await result.update.close().catch(() => undefined);
-            }
-            return;
-          }
-          if (result.status !== "available") return;
-          heldUpdate = result.update;
-          showAppNotice(
-            formatUpdateAvailableNotice(result.info.version),
-            "info",
-            "update_available",
-          );
-          // Notice is dismiss-only; Settings owns install. Close the resource
-          // so a later Settings check opens a fresh one.
+          if (!cancelled)
+            showAppNotice(
+              formatUpdateAvailableNotice(result.update.version),
+              "info",
+              "update_available",
+            );
+        } finally {
+          // Settings opens a fresh resource for install.
           await result.update.close().catch(() => undefined);
-          heldUpdate = null;
-        } catch (err) {
-          if (!cancelled) {
-            console.error("startup update check failed", err);
-          }
         }
-      })();
+      } catch (err) {
+        if (!cancelled) console.error("startup update check failed", err);
+      }
     }, STARTUP_UPDATE_CHECK_DELAY_MS);
-
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
-      void heldUpdate?.close().catch(() => undefined);
     };
   }, [ready]);
 
-  const settingsWasOpenRef = useRef(settingsPresence.open);
-  const prevSettingsViewRef = useRef(settingsView);
+  const previousView = useRef<SettingsShellView | null>(null);
 
   useKeyboardShortcuts({
     ready,
@@ -342,44 +218,16 @@ function App() {
     modalBlocksShortcuts,
   });
 
-  // Reset after exit animation unmounts so the fade still shows About if that
-  // was the active view. Next open always starts on Settings.
   useEffect(() => {
-    if (!settingsPresence.rendered) {
-      setSettingsView("settings");
-    }
-  }, [settingsPresence.rendered]);
-
-  useEffect(() => {
-    const wasOpen = settingsWasOpenRef.current;
-    const prevView = prevSettingsViewRef.current;
-    settingsWasOpenRef.current = settingsPresence.open;
-    prevSettingsViewRef.current = settingsView;
-
-    if (!settingsPresence.open) {
-      if (wasOpen) {
-        settingsButtonRef.current?.focus();
-      }
-      return;
-    }
-
-    // Shell just opened → focus close (Settings is the initial view).
-    if (!wasOpen) {
-      settingsCloseRef.current?.focus();
-      return;
-    }
-
-    // Navigated Settings → About → focus Back.
-    if (settingsView === "about" && prevView !== "about") {
-      aboutBackRef.current?.focus();
-      return;
-    }
-
-    // Navigated About → Settings (Back / Escape) → focus About entry.
-    if (settingsView === "settings" && prevView === "about") {
-      aboutEntryRef.current?.focus();
-    }
-  }, [settingsPresence.open, settingsView]);
+    const previous = previousView.current;
+    const view = settingsPresence.open ? settingsPresence.value : null;
+    previousView.current = view;
+    if (view === previous) return;
+    if (!view) settingsButtonRef.current?.focus();
+    else if (!previous) settingsCloseRef.current?.focus();
+    else if (view === "about") aboutBackRef.current?.focus();
+    else aboutEntryRef.current?.focus();
+  }, [settingsPresence.open, settingsPresence.value]);
 
   useEffect(() => {
     if (!settingsPresence.open) return;
@@ -387,59 +235,22 @@ function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
-      if (settingsView === "about") {
-        setSettingsView("settings");
-      } else {
-        setSettingsVisible(false);
-      }
+      setSettingsView(about ? "settings" : null);
     };
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
     };
-  }, [settingsPresence.open, settingsView]);
+  }, [settingsPresence.open, about]);
 
   // Confirm quit when the queue still has work (running/pending).
   // Note: preventDefault must run before any await, or the close is already gone.
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let cancelled = false;
-
-    const queueHasLiveWork = () => {
-      const q = queueStore.getState();
-      return (
-        q.running ||
-        isQueueRunActive() ||
-        q.items.some((i) => i.status === "pending" || i.status === "processing")
-      );
-    };
-
-    const forceQuit = async () => {
-      const win = getCurrentWindow();
-      try {
-        await win.destroy();
-        return;
-      } catch (err) {
-        console.error("window destroy failed", err);
-      }
-      // Last resort — process:default includes allow-exit.
-      try {
-        await exit(0);
-      } catch (err) {
-        console.error("process exit failed", err);
-      }
-    };
-
     const setup = async () => {
       try {
         const win = getCurrentWindow();
-        const fn = await win.onCloseRequested(async (event) => {
-          if (!queueHasLiveWork()) {
-            // Idle: allow the default close path (win.close / titlebar ×).
-            return;
-          }
-
-          // Async confirm — hold the close until the user decides.
+        return await win.onCloseRequested(async (event) => {
+          if (!queueHasWork(true)) return;
           event.preventDefault();
           const ok = await ask(i18n.t("app.quitBody"), {
             title: i18n.t("app.quitTitle"),
@@ -447,78 +258,52 @@ function App() {
           });
           if (!ok) return;
 
+          await cancelQueueProcess().catch((err) =>
+            console.error("cancel queue on quit failed", err),
+          );
+          // Destroy directly so the close handler does not run twice.
           try {
-            if (isQueueRunActive() || queueStore.getState().running) {
-              await cancelQueueProcess();
-            }
+            await win.destroy();
           } catch (err) {
-            console.error("cancel queue on quit failed", err);
+            console.error("window destroy failed", err);
+            await exit(0).catch((error) =>
+              console.error("process exit failed", error),
+            );
           }
-          // destroy (not close) so we don't re-enter this handler.
-          await forceQuit();
         });
-        if (cancelled) {
-          fn();
-          return;
-        }
-        unlisten = fn;
       } catch (err) {
         // Web / non-Tauri: weak beforeunload fallback only.
-        if (cancelled) return;
         console.debug("onCloseRequested unavailable", err);
         const onBeforeUnload = (e: BeforeUnloadEvent) => {
-          if (!queueHasLiveWork()) return;
+          if (!queueHasWork(true)) return;
           e.preventDefault();
           e.returnValue = "";
         };
         window.addEventListener("beforeunload", onBeforeUnload);
-        unlisten = () =>
-          window.removeEventListener("beforeunload", onBeforeUnload);
+        return () => window.removeEventListener("beforeunload", onBeforeUnload);
       }
     };
 
-    void setup();
+    const listener = setup();
     return () => {
-      cancelled = true;
-      unlisten?.();
+      void listener.then((stop) => stop());
     };
   }, []);
 
-  const openAbout = () => {
-    setSettingsView("about");
-  };
-
-  const backToSettings = () => {
-    setSettingsView("settings");
-  };
-
-  const closeSettingsShell = () => {
-    setSettingsVisible(false);
-  };
-
   // Frameless window: always mount TitleBar so drag/close work during first-run
   // and cold-start. Blocker overlays content only (CSS leaves titlebar free).
-  const previewInputPath = queueActive
-    ? (selectedQueueItem?.inputPath ?? null)
-    : (current?.inputPath ?? null);
-  const previewOutputPath = queueActive
-    ? selectedQueueItem?.status === "done" && selectedQueueItem.outputPath
-      ? selectedQueueItem.outputPath
-      : null
-    : (current?.outputPath ?? null);
-  const canCompare = queueActive
-    ? selectedQueueItem?.status === "done" &&
-      Boolean(selectedQueueItem.inputPath && selectedQueueItem.outputPath)
-    : current?.status === "done" &&
-      Boolean(current.inputPath && current.outputPath);
-
+  const preview = queueActive ? selectedQueueItem : current;
   return (
     <div className="app-shell">
       <TitleBar
         ep={ep}
         unavailable={unavailableEp}
         settingsButtonRef={settingsButtonRef}
-        onOpenSettings={() => setSettingsVisible(true)}
+        onOpenSettings={() =>
+          setSettingsView(
+            settingsPresence.rendered && about ? "about" : "settings",
+          )
+        }
       />
 
       <AppNotice />
@@ -588,9 +373,10 @@ function App() {
             aria-label={t("app.preview")}
           >
             <PreviewCanvas
-              inputPath={previewInputPath}
-              outputPath={previewOutputPath}
-              canCompare={canCompare}
+              inputPath={preview?.inputPath ?? null}
+              outputPath={
+                preview?.status === "done" ? preview.outputPath : null
+              }
               isDragging={isDragging}
             />
             {queueActive && <QueueDrawer />}
@@ -601,7 +387,7 @@ function App() {
               className={`modal-backdrop${settingsPresence.open ? " is-open" : ""}`}
               role="presentation"
               onClick={(e) => {
-                if (e.target === e.currentTarget) closeSettingsShell();
+                if (e.target === e.currentTarget) setSettingsView(null);
               }}
             >
               <div
@@ -612,25 +398,21 @@ function App() {
               >
                 <div className="modal-header">
                   <div
-                    className={`modal-header-start${
-                      settingsView === "about" ? " has-back" : ""
-                    }`}
+                    className={`modal-header-start${about ? " has-back" : ""}`}
                   >
                     <button
                       ref={aboutBackRef}
                       type="button"
-                      className={`modal-back${settingsView === "about" ? " is-visible" : ""}`}
+                      className={`modal-back${about ? " is-visible" : ""}`}
                       aria-label={t("app.back")}
-                      aria-hidden={settingsView !== "about"}
-                      tabIndex={settingsView === "about" ? undefined : -1}
-                      onClick={backToSettings}
+                      aria-hidden={!about}
+                      tabIndex={about ? undefined : -1}
+                      onClick={() => setSettingsView("settings")}
                     >
                       ←
                     </button>
                     <h2 id="settings-shell-title" className="modal-title">
-                      {settingsView === "about"
-                        ? t("app.about")
-                        : t("app.settings")}
+                      {about ? t("app.about") : t("app.settings")}
                     </h2>
                   </div>
                   <button
@@ -638,11 +420,9 @@ function App() {
                     type="button"
                     className="modal-close"
                     aria-label={
-                      settingsView === "about"
-                        ? t("app.closeAbout")
-                        : t("app.closeSettings")
+                      about ? t("app.closeAbout") : t("app.closeSettings")
                     }
-                    onClick={closeSettingsShell}
+                    onClick={() => setSettingsView(null)}
                   >
                     ✕
                   </button>
@@ -653,32 +433,28 @@ function App() {
                 <div className="modal-view-stack">
                   <div
                     className={`modal-view modal-view--settings${
-                      settingsView === "settings" ? " is-active" : ""
+                      !about ? " is-active" : ""
                     }`}
                     // Single a11y gate for the inactive view (panel itself stays
                     // "shell-open" for fetch lifecycle).
-                    inert={settingsView !== "settings" ? true : undefined}
-                    aria-hidden={settingsView !== "settings"}
+                    inert={about}
+                    aria-hidden={about}
                   >
                     <SettingsPanel
                       // Shell open, not view — avoid re-fetch on About → Settings.
                       shellOpen={settingsPresence.open}
-                      onOpenAbout={openAbout}
+                      onOpenAbout={() => setSettingsView("about")}
                       aboutEntryRef={aboutEntryRef}
                     />
                   </div>
                   <div
                     className={`modal-view modal-view--about${
-                      settingsView === "about" ? " is-active" : ""
+                      about ? " is-active" : ""
                     }`}
-                    inert={settingsView !== "about" ? true : undefined}
-                    aria-hidden={settingsView !== "about"}
+                    inert={!about}
+                    aria-hidden={!about}
                   >
-                    <AboutPanel
-                      visible={
-                        settingsPresence.open && settingsView === "about"
-                      }
-                    />
+                    <AboutPanel visible={settingsPresence.open && about} />
                   </div>
                 </div>
               </div>

@@ -31,10 +31,8 @@ export function matchShortcutKey(event: KeyboardEvent): ShortcutKey | null {
   ) {
     return "paste";
   }
-  if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "o") {
-    return "openFolder";
-  }
-  if (event.ctrlKey && event.key.toLowerCase() === "o") return "open";
+  if (event.ctrlKey && event.key.toLowerCase() === "o")
+    return event.shiftKey ? "openFolder" : "open";
   if (event.ctrlKey && event.key === "Enter") return "process";
   return null;
 }
@@ -46,29 +44,21 @@ export function resolveShortcutAction(
 ): ShortcutKey | null {
   if (!ctx.enabled) return null;
 
-  switch (key) {
-    case "open":
-    case "openFolder":
-      return ctx.isBusy ? null : key;
-    case "paste":
-      // The paste workflow reports single-image busy state itself; queues may
-      // always accept appended clipboard images while processing.
-      return key;
-    case "process":
-      return ctx.isBusy || !ctx.hasImage ? null : "process";
-    case "cancel":
-      return ctx.isProcessing ? "cancel" : null;
-    default:
-      return null;
-  }
+  // Paste handles a busy single image itself and can append to a live queue.
+  if (key === "paste") return key;
+  if (key === "cancel") return ctx.isProcessing ? key : null;
+  if (ctx.isBusy || (key === "process" && !ctx.hasImage)) return null;
+  return key;
 }
 
-export function shortcutContextEnabled(flags: {
+export type ShortcutFlags = {
   ready: boolean;
   firstRun: boolean;
   settingsOpen: boolean;
   modalBlocksShortcuts: boolean;
-}): boolean {
+};
+
+export function shortcutContextEnabled(flags: ShortcutFlags): boolean {
   return (
     flags.ready &&
     !flags.firstRun &&

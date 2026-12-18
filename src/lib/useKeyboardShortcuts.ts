@@ -1,61 +1,82 @@
 import { useEffect } from "react";
-import { useImageStore } from "../stores/imageStore";
+import { imageStore } from "../stores/imageStore";
 import { queueStore } from "../stores/queueStore";
 import { settingsStore } from "../stores/settingsStore";
 import { isUiLocked } from "./busy";
-import {
-  cancelProcess,
-  prodCancelDeps,
-  prodStartProcessDeps,
-  startProcess,
-} from "./currentImage";
+import { cancelProcess, startProcess } from "./currentImage";
 import {
   isEditableTarget,
   matchShortcutKey,
   resolveShortcutAction,
+  type ShortcutFlags,
   shortcutContextEnabled,
 } from "./keyboardShortcuts";
 import { openImageFile } from "./openImage";
 import { pasteImages } from "./pasteImages";
-import { pickAndOpenFolder, removeQueueItem, selectQueueItem } from "./queue";
+import { clearQueue, openFolderAsQueue, pickAndOpenFolder } from "./queue";
 import {
   cancelQueueProcess,
   isQueueRunActive,
   startQueueProcess,
 } from "./queueRunner";
 
-export type UseKeyboardShortcutsOptions = {
-  ready: boolean;
-  firstRun: boolean;
-  settingsOpen: boolean;
-  modalBlocksShortcuts: boolean;
-};
+function moveSelection(direction: "ArrowUp" | "ArrowDown" | "cycle") {
+  const { items, selectedId, select } = queueStore.getState();
+  if (!items.length) return;
+  const index = Math.max(
+    0,
+    items.findIndex((item) => item.id === selectedId),
+  );
+  const next = direction === "ArrowUp" ? index - 1 : index + 1;
+  select((items[next] ?? items[direction === "cycle" ? 0 : index]).id);
+}
 
-export function useKeyboardShortcuts(options: UseKeyboardShortcutsOptions) {
-  const currentStatus = useImageStore((state) => state.current?.status);
-  const hasImage = useImageStore((state) => Boolean(state.current));
+// Development fixtures use Ctrl+Alt even before the app is ready.
+function fixtureShortcut(event: KeyboardEvent) {
+  if (!event.ctrlKey || !event.altKey) return;
+  switch (event.key.toLowerCase()) {
+    case "q":
+      window.__swiftmaskInjectDrop?.(
+        ["a", "b", "c"].map(
+          (id) => `/tmp/swiftmask-cp1-fixtures/photo-${id}.png`,
+        ),
+      );
+      break;
+    case "f":
+      void openFolderAsQueue(
+        "/tmp/swiftmask-cp4-folder",
+        settingsStore.getState(),
+      );
+      break;
+    case "c":
+      void clearQueue();
+      break;
+    case "j":
+      moveSelection("cycle");
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+}
+
+export function useKeyboardShortcuts(options: ShortcutFlags) {
+  const enabled = shortcutContextEnabled(options);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.repeat) return;
+      if (import.meta.env.DEV) fixtureShortcut(event);
+      if (!enabled || event.repeat) return;
 
       const queue = queueStore.getState();
-      const queueActive = queue.active;
+      const { active, items, selectedId } = queue;
 
-      // Queue-specific keys when drawer expanded / items present.
-      if (
-        queueActive &&
-        options.ready &&
-        !options.firstRun &&
-        !options.settingsOpen &&
-        !options.modalBlocksShortcuts
-      ) {
+      if (active) {
         if (event.key === "Delete" || event.key === "Backspace") {
-          const id = queue.selectedId;
-          const item = queue.items.find((i) => i.id === id);
+          const item = items.find((i) => i.id === selectedId);
           if (item && item.status !== "processing") {
             event.preventDefault();
-            removeQueueItem(item.id);
+            queue.remove(item.id);
             return;
           }
         }
@@ -64,17 +85,7 @@ export function useKeyboardShortcuts(options: UseKeyboardShortcutsOptions) {
           (event.key === "ArrowDown" || event.key === "ArrowUp")
         ) {
           event.preventDefault();
-          const items = queue.items;
-          if (items.length === 0) return;
-          const idx = Math.max(
-            0,
-            items.findIndex((i) => i.id === queue.selectedId),
-          );
-          const next =
-            event.key === "ArrowDown"
-              ? items[Math.min(items.length - 1, idx + 1)]
-              : items[Math.max(0, idx - 1)];
-          if (next) selectQueueItem(next.id);
+          moveSelection(event.key);
           return;
         }
       }
@@ -82,68 +93,30 @@ export function useKeyboardShortcuts(options: UseKeyboardShortcutsOptions) {
       const key = matchShortcutKey(event);
       if (!key) return;
 
-      const enabled = shortcutContextEnabled({
-        ready: options.ready,
-        firstRun: options.firstRun,
-        settingsOpen: options.settingsOpen,
-        modalBlocksShortcuts: options.modalBlocksShortcuts,
-      });
-      if (key === "paste") {
-        if (!enabled || isEditableTarget(event.target)) return;
-        event.preventDefault();
-        void pasteImages();
-        return;
-      }
+      if (key === "paste" && isEditableTarget(event.target)) return;
 
-      const ctx = {
+      const { current } = imageStore.getState();
+      const running = isQueueRunActive();
+      const action = resolveShortcutAction(key, {
         enabled,
-        isProcessing:
-          currentStatus === "processing" || queue.running || isQueueRunActive(),
-        hasImage: hasImage || (queueActive && queue.items.length > 0),
+        isProcessing: current?.status === "processing" || running,
+        hasImage: !!current || (active && items.length > 0),
         isBusy: isUiLocked(),
-      };
-
-      const action = resolveShortcutAction(key, ctx);
+      });
       if (!action) return;
 
       event.preventDefault();
-
-      switch (action) {
-        case "open": {
-          const { mode, outputDir } = settingsStore.getState();
-          void openImageFile({ mode, outputDir });
-          break;
-        }
-        case "openFolder": {
-          const { mode, outputDir } = settingsStore.getState();
-          void pickAndOpenFolder({ mode, outputDir });
-          break;
-        }
-        case "process":
-          if (queueActive) {
-            void startQueueProcess();
-          } else {
-            void startProcess(prodStartProcessDeps());
-          }
-          break;
-        case "cancel":
-          if (queueActive && (queue.running || isQueueRunActive())) {
-            void cancelQueueProcess();
-          } else {
-            void cancelProcess(prodCancelDeps());
-          }
-          break;
-      }
+      const commands = {
+        open: openImageFile,
+        openFolder: pickAndOpenFolder,
+        paste: pasteImages,
+        process: active ? startQueueProcess : startProcess,
+        cancel: active && running ? cancelQueueProcess : cancelProcess,
+      };
+      void commands[action]();
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    options.ready,
-    options.firstRun,
-    options.settingsOpen,
-    options.modalBlocksShortcuts,
-    currentStatus,
-    hasImage,
-  ]);
+  }, [enabled]);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { usePresentValue } from "../lib/useAnimatedPresence";
 import { type NoticeSeverity, useUiStore } from "../stores/uiStore";
@@ -18,48 +18,25 @@ export function AppNotice() {
   const { t } = useTranslation();
   const notice = useUiStore((s) => s.notice);
   const dismissNotice = useUiStore((s) => s.dismissNotice);
-  const hoveredRef = useRef(false);
-  const remainingRef = useRef(0);
-  const deadlineRef = useRef(0);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Keeps the last notice on screen while the banner collapses away.
   const presence = usePresentValue(notice);
+  const [hovered, setHovered] = useState(false);
+  const remaining = useRef<number | null>(null);
+
+  // Replacement gets a full countdown but keeps the banner’s hover state.
+  useEffect(() => {
+    remaining.current = notice && AUTO_DISMISS_MS[notice.severity];
+    if (!notice) setHovered(false);
+  }, [notice]);
 
   useEffect(() => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-
-    if (!notice) {
-      hoveredRef.current = false;
-      return;
-    }
-
-    const duration = AUTO_DISMISS_MS[notice.severity];
-    if (duration === null) return;
-
-    // Full countdown for the new notice. If the pointer is still over the
-    // banner (DOM node reused on replace → no mouseenter), keep paused.
-    remainingRef.current = duration;
-    deadlineRef.current = Date.now() + duration;
-
-    if (hoveredRef.current) {
-      return;
-    }
-
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null;
-      dismissNotice();
-    }, remainingRef.current);
-
+    if (!notice || hovered || remaining.current === null) return;
+    const deadline = Date.now() + remaining.current;
+    const timer = setTimeout(dismissNotice, remaining.current);
     return () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
+      clearTimeout(timer);
+      remaining.current = Math.max(0, deadline - Date.now());
     };
-  }, [notice, dismissNotice]);
+  }, [notice, hovered, dismissNotice]);
 
   const shown = presence.value;
   if (!presence.rendered || !shown) return null;
@@ -67,31 +44,6 @@ export function AppNotice() {
   // Only the live notice is announced and testable; the closing copy is not.
   const live = notice !== null;
   const role = shown.severity === "error" ? "alert" : "status";
-  const canAutoDismiss = live && AUTO_DISMISS_MS[shown.severity] !== null;
-
-  const onMouseEnter = () => {
-    if (!canAutoDismiss) return;
-    hoveredRef.current = true;
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-      remainingRef.current = Math.max(0, deadlineRef.current - Date.now());
-    }
-  };
-
-  const onMouseLeave = () => {
-    if (!canAutoDismiss) return;
-    hoveredRef.current = false;
-    if (remainingRef.current <= 0) {
-      dismissNotice();
-      return;
-    }
-    deadlineRef.current = Date.now() + remainingRef.current;
-    timerRef.current = setTimeout(() => {
-      timerRef.current = null;
-      dismissNotice();
-    }, remainingRef.current);
-  };
 
   return (
     <Collapse
@@ -104,8 +56,8 @@ export function AppNotice() {
         role={live ? role : undefined}
         data-testid={live ? "app-notice" : undefined}
         data-severity={live ? shown.severity : undefined}
-        onMouseEnter={onMouseEnter}
-        onMouseLeave={onMouseLeave}
+        onMouseEnter={() => setHovered(live)}
+        onMouseLeave={() => setHovered(false)}
       >
         {/* Keyed so a replacing notice fades its text in. */}
         <div className="app-notice-body" key={shown.id}>
@@ -118,7 +70,7 @@ export function AppNotice() {
           type="button"
           className="app-notice-dismiss"
           aria-label={t("notice.dismiss")}
-          onClick={() => dismissNotice()}
+          onClick={dismissNotice}
         >
           ✕
         </button>

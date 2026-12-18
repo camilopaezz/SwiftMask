@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ERROR_CODES, isCancelledError, parseAppError } from "./parseAppError";
+import { parseAppError, parseInferenceError } from "./parseAppError";
 
 describe("parseAppError", () => {
   it("accepts structured objects", () => {
@@ -26,43 +26,46 @@ describe("parseAppError", () => {
 
   it("classifies legacy cancelled strings", () => {
     expect(parseAppError("cancelled")).toEqual({
-      code: ERROR_CODES.cancelled,
+      code: "cancelled",
       message: "cancelled",
     });
     expect(parseAppError(new Error("cancelled"))).toEqual({
-      code: ERROR_CODES.cancelled,
+      code: "cancelled",
       message: "cancelled",
     });
   });
 
   it("classifies legacy busy / corrupt / oom strings", () => {
-    expect(parseAppError("already processing").code).toBe(ERROR_CODES.busy);
+    expect(parseAppError("already processing").code).toBe("busy");
     expect(parseAppError("download already in progress").code).toBe(
-      ERROR_CODES.download_busy,
+      "download_busy",
     );
-    expect(parseAppError("SHA-256 mismatch for x").code).toBe(
-      ERROR_CODES.model_corrupt,
-    );
-    expect(parseAppError("CUDA out of memory").code).toBe(ERROR_CODES.oom);
+    expect(parseAppError("SHA-256 mismatch for x").code).toBe("model_corrupt");
+    expect(parseAppError("CUDA out of memory").code).toBe("oom");
   });
 
   it("falls back to unknown", () => {
     expect(parseAppError(null)).toEqual({
-      code: ERROR_CODES.unknown,
+      code: "unknown",
       message: "unknown error",
     });
     expect(parseAppError("weird boom")).toEqual({
-      code: ERROR_CODES.unknown,
+      code: "unknown",
       message: "weird boom",
     });
   });
 });
 
-describe("isCancelledError", () => {
-  it("detects cancelled via code", () => {
-    expect(isCancelledError({ code: "cancelled", message: "cancelled" })).toBe(
-      true,
+describe("parseInferenceError", () => {
+  it("recognizes both the native code and legacy cancellation message", () => {
+    expect(
+      parseInferenceError({ code: "cancelled", message: "stopped" }).code,
+    ).toBe("cancelled");
+    expect(
+      parseInferenceError({ code: "unknown", message: "cancelled" }).code,
+    ).toBe("cancelled");
+    expect(parseInferenceError({ code: "network", message: "x" }).code).toBe(
+      "network",
     );
-    expect(isCancelledError({ code: "network", message: "x" })).toBe(false);
   });
 });
